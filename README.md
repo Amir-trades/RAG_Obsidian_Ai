@@ -1,3 +1,4 @@
+<img width="1868" height="2882" alt="mermaid-diagram" src="https://github.com/user-attachments/assets/f0ff3b07-27a3-4099-83cd-97a8603f2657" />
 # Aqua – Second Brain AI-Architect
 
 Lokale, browserbasierte Second-Brain-Anwendung auf macOS. Sie kombiniert Gemini,
