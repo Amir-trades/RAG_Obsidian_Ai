@@ -1,3 +1,4 @@
+<img width="634" height="483" alt="Bildschirmfoto 2026-11-30 um 19 11 43" src="https://github.com/user-attachments/assets/96e08a26-ceeb-46aa-89b4-96e1e5ba153e" />
 <img width="1868" height="2882" alt="mermaid-diagram" src="https://github.com/user-attachments/assets/f0ff3b07-27a3-4099-83cd-97a8603f2657" />
 # Aqua – Second Brain AI-Architect
 
