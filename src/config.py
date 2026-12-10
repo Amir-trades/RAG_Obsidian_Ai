@@ -26,6 +26,10 @@ class Config:
     enable_reranker: bool = True
     memory_summary_threshold: int = 10
     memory_recent_turns: int = 8
+    helper_model: str = "gemini-2.5-flash"
+    model_options: tuple[str, ...] = ("gemini-2.5-flash", "gemini-2.5-pro")
+    n8n_webhook_url: str = ""
+    n8n_webhook_secret: str = ""
 
 
 def validate_vault_path(raw_path: str | None) -> Path:
@@ -69,6 +73,16 @@ def load_config(env_path: str | Path = ENV_PATH) -> Config:
     if not gemini_model:
         raise ConfigError("GEMINI_MODEL ist nicht gesetzt.")
 
+    helper_model = (
+        (values.get("GEMINI_HELPER_MODEL") or "").strip()
+        or "gemini-2.5-flash"
+    )
+    model_options = tuple(
+        model.strip()
+        for model in (values.get("GEMINI_MODEL_OPTIONS") or "").split(",")
+        if model.strip()
+    ) or ("gemini-2.5-flash", "gemini-2.5-pro")
+
     default_save_folder = (values.get("DEFAULT_SAVE_FOLDER") or "").strip()
     if not default_save_folder:
         raise ConfigError("DEFAULT_SAVE_FOLDER ist nicht gesetzt.")
@@ -96,6 +110,8 @@ def load_config(env_path: str | Path = ENV_PATH) -> Config:
         gemini_model=gemini_model,
         obsidian_vault_path=validate_vault_path(values.get("OBSIDIAN_VAULT_PATH")),
         default_save_folder=default_save_folder,
+        helper_model=helper_model,
+        model_options=model_options,
         inbox_folder=inbox_folder,
         auto_save_folders=auto_save_folders,
         export_dir=export_dir,
@@ -104,4 +120,6 @@ def load_config(env_path: str | Path = ENV_PATH) -> Config:
             or "ms-marco-MultiBERT-L-12"
         ),
         enable_reranker=enable_reranker_value in {"true", "1", "yes"},
+        n8n_webhook_url=(values.get("N8N_WEBHOOK_URL") or "").strip(),
+        n8n_webhook_secret=(values.get("N8N_WEBHOOK_SECRET") or "").strip(),
     )

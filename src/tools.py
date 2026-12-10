@@ -56,19 +56,38 @@ def _log_used_sources(
         pass
 
 
-def execute_n8n_action(instruction: str) -> str:
+def execute_n8n_action(
+    instruction: str,
+    webhook_url: str | None = None,
+    webhook_secret: str | None = None,
+) -> str:
     """Führt Aktionen in externen Google-Diensten (Google Kalender Termine erstellen/ändern/löschen, Google Tasks Aufgaben erstellen/ändern/abhaken, Gmail E-Mails lesen/senden) über das n8n-Exoskelett aus. Übergib die klare Anweisung auf Deutsch."""
+    if webhook_url is None:
+        from src.config import load_config
+
+        config = load_config()
+        webhook_url = config.n8n_webhook_url
+        webhook_secret = config.n8n_webhook_secret
+    if not webhook_url:
+        return "N8N_WEBHOOK_URL ist nicht in .env konfiguriert."
+
+    headers = {"Content-Type": "application/json"}
+    if webhook_secret:
+        headers["X-Aqua-Secret"] = webhook_secret
     try:
         response = requests.post(
-            "https://n8n.aqua-labs.tech/webhook/aqua-agent",
+            webhook_url,
             json={"prompt": instruction},
-            headers={"Content-Type": "application/json"},
+            headers=headers,
             timeout=90,
         )
         response.raise_for_status()
         return str(response.json().get("output") or "")
     except requests.exceptions.RequestException as exc:
-        return f"Die n8n-Aktion konnte nicht ausgeführt werden: {exc}"
+        return (
+            "Die n8n-Aktion konnte nicht ausgeführt werden "
+            f"({type(exc).__name__})."
+        )
 
 
 @dataclass(frozen=True)
@@ -311,7 +330,7 @@ def write_vault_note(
 def read_vault_note(
     relative_path: str,
     vault_path: str | Path | None = None,
-    max_chars: int = 20_000,
+    max_chars: int = 8_000,
 ) -> dict[str, object]:
     if not isinstance(relative_path, str) or not relative_path.strip():
         raise ValueError("relative_path muss ein nicht-leerer String sein.")
@@ -332,6 +351,7 @@ def read_vault_note(
         "path": normalized,
         "content": text[:max_chars],
         "truncated": truncated,
+        "total_chars": len(text),
     }
 
 
@@ -598,7 +618,7 @@ def web_search(
 
         config = load_config()
         api_key = api_key or config.gemini_api_key
-        model = model or config.gemini_model
+        model = model or config.helper_model
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY ist nicht gesetzt.")
 

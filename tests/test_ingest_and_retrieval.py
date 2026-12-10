@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from src import ingest
-from src.config import load_config
+from src.config import Config, load_config
 from src import retrieval
 
 
@@ -74,6 +74,58 @@ def test_config_accepts_only_original_environment_values(tmp_path: Path) -> None
     assert config.export_dir == ingest.PROJECT_ROOT / "exports"
     assert config.enable_reranker is True
     assert config.memory_recent_turns == 8
+    assert config.helper_model == "gemini-2.5-flash"
+    assert config.model_options == ("gemini-2.5-flash", "gemini-2.5-pro")
+    assert config.n8n_webhook_url == ""
+    assert config.n8n_webhook_secret == ""
+    positional_config = Config(
+        "",
+        "gemini-2.5-flash",
+        vault,
+        "System_Engineering",
+        "LegacyInbox",
+    )
+    assert positional_config.inbox_folder == "LegacyInbox"
+
+
+def test_config_accepts_helper_model_and_model_options(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "GEMINI_API_KEY=\n"
+        "GEMINI_MODEL=gemini-2.5-pro\n"
+        "GEMINI_HELPER_MODEL=gemini-helper-custom\n"
+        "GEMINI_MODEL_OPTIONS=gemini-custom-a, gemini-custom-b\n"
+        f"OBSIDIAN_VAULT_PATH={vault}\n"
+        "DEFAULT_SAVE_FOLDER=System_Engineering\n",
+        encoding="utf-8",
+    )
+
+    config = load_config(env_file)
+
+    assert config.helper_model == "gemini-helper-custom"
+    assert config.model_options == ("gemini-custom-a", "gemini-custom-b")
+
+
+def test_config_loads_n8n_webhook_settings(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "GEMINI_API_KEY=\n"
+        "GEMINI_MODEL=gemini-2.5-flash\n"
+        f"OBSIDIAN_VAULT_PATH={vault}\n"
+        "DEFAULT_SAVE_FOLDER=System_Engineering\n"
+        "N8N_WEBHOOK_URL=https://n8n.example.test/webhook\n"
+        "N8N_WEBHOOK_SECRET=test-secret\n",
+        encoding="utf-8",
+    )
+
+    config = load_config(env_file)
+
+    assert config.n8n_webhook_url == "https://n8n.example.test/webhook"
+    assert config.n8n_webhook_secret == "test-secret"
 
 
 def test_mock_sync_builds_and_updates_bm25_corpus_atomically(

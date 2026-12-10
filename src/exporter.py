@@ -216,6 +216,7 @@ def _is_table_separator(line: str) -> bool:
 
 def _add_markdown_table(document: object, lines: list[str], style_name: str) -> int:
     from docx.enum.table import WD_ALIGN_VERTICAL
+    from docx.oxml import OxmlElement
     from docx.shared import Pt, RGBColor
 
     header = _parse_table_row(lines[0])
@@ -232,7 +233,11 @@ def _add_markdown_table(document: object, lines: list[str], style_name: str) -> 
         _set_table_borders(table, False)
 
     for row_index, values in enumerate(rows):
-        cells = table.add_row().cells
+        row = table.add_row()
+        if style_name == "cv":
+            row_properties = row._tr.get_or_add_trPr()
+            row_properties.append(OxmlElement("w:cantSplit"))
+        cells = row.cells
         for column_index, cell in enumerate(cells):
             cell.vertical_alignment = WD_ALIGN_VERTICAL.TOP
             _set_cell_margins(
@@ -245,6 +250,9 @@ def _add_markdown_table(document: object, lines: list[str], style_name: str) -> 
             paragraph = cell.paragraphs[0]
             paragraph.paragraph_format.space_after = Pt(2)
             paragraph.paragraph_format.line_spacing = 1.12
+            if style_name == "cv":
+                paragraph.paragraph_format.keep_with_next = row_index == 0
+                paragraph.paragraph_format.keep_together = True
             value = values[column_index] if column_index < len(values) else ""
             _add_inline_markdown(paragraph, value)
             if style_name == "standard" and row_index == 0:
@@ -301,6 +309,25 @@ def _is_closing_line(line: str) -> bool:
     )
 
 
+def _is_cv_contact_line(line: str) -> bool:
+    return bool(
+        "|" in line
+        or "@" in line
+        or re.search(
+            r"\b(?:telefon|tel\.?|mobil|phone|adresse|e-mail|email)\b",
+            line,
+            re.IGNORECASE,
+        )
+        or re.search(r"\+?\d[\d\s()./-]{7,}", line)
+        or re.search(
+            r"\b(?:straße|str\.|weg|platz|allee|street|road)\b",
+            line,
+            re.IGNORECASE,
+        )
+        or re.search(r"\b\d{5}\s+[A-Za-zÄÖÜäöüß-]+", line)
+    )
+
+
 def markdown_to_docx(
     markdown_text: str,
     filename: str,
@@ -310,6 +337,7 @@ def markdown_to_docx(
     from docx import Document
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.shared import Cm, Pt, RGBColor
 
     if not isinstance(markdown_text, str):
@@ -325,6 +353,9 @@ def markdown_to_docx(
     index = 0
     in_code_block = False
     code_lines: list[str] = []
+    cv_header_open = False
+    cover_letter_sender_active = style_name == "cover_letter"
+    cover_letter_sender_started = False
     while index < len(lines):
         line = lines[index]
         stripped = line.strip()
@@ -347,6 +378,8 @@ def markdown_to_docx(
             index += 1
             continue
         if not stripped:
+            if style_name == "cover_letter" and cover_letter_sender_started:
+                cover_letter_sender_active = False
             index += 1
             continue
 
@@ -363,6 +396,17 @@ def markdown_to_docx(
         if heading:
             level = len(heading.group(1))
             heading_text = heading.group(2)
+            if style_name == "cover_letter" and re.match(
+                r"^(?:betreff|subject)\s*:",
+                heading_text,
+                re.IGNORECASE,
+            ):
+                cover_letter_sender_active = False
+            if style_name == "cv":
+                if level == 1:
+                    cv_header_open = True
+                elif level >= 2:
+                    cv_header_open = False
             if style_name == "cover_letter" and re.match(
                 r"^(?:betreff|subject)\s*:",
                 heading_text,
@@ -386,6 +430,22 @@ def markdown_to_docx(
             index += 1
             continue
 
+        if style_name == "cv" and cv_header_open:
+            if _is_cv_contact_line(stripped):
+                paragraph = document.add_paragraph()
+                paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                paragraph.paragraph_format.space_before = Pt(0)
+                paragraph.paragraph_format.space_after = Pt(3)
+                paragraph.paragraph_format.keep_with_next = True
+                _add_inline_markdown(paragraph, stripped)
+                for run in paragraph.runs:
+                    run.font.size = Pt(9)
+                    run.font.color.rgb = RGBColor(74, 85, 104)
+                _set_paragraph_border(paragraph, "bottom", color="C5CEDB", size="4")
+                index += 1
+                continue
+            cv_header_open = False
+
         if _is_horizontal_rule(stripped):
             _set_paragraph_border(document.add_paragraph())
             index += 1
@@ -404,6 +464,11 @@ def markdown_to_docx(
         if bullet:
             paragraph = document.add_paragraph(style="List Bullet")
             _add_inline_markdown(paragraph, bullet.group(1))
+            if style_name == "cv":
+                paragraph.paragraph_format.keep_together = True
+                paragraph.paragraph_format.keep_with_next = bool(
+                    re.match(r"^\*\*.+?\*\*", bullet.group(1))
+                )
             index += 1
             continue
 
@@ -419,8 +484,6 @@ def markdown_to_docx(
 
         paragraph = document.add_paragraph()
         if style_name == "cover_letter" and _is_date_line(stripped):
-            from docx.enum.text import WD_ALIGN_PARAGRAPH
-
             paragraph.alignment = WD_ALIGN_PARAGRAPH.RIGHT
             paragraph.paragraph_format.space_before = Pt(6)
             paragraph.paragraph_format.space_after = Pt(8)
@@ -432,7 +495,21 @@ def markdown_to_docx(
             stripped,
             re.IGNORECASE,
         )
+        if style_name == "cover_letter" and (
+            _is_date_line(stripped) or is_subject
+        ):
+            cover_letter_sender_active = False
         _add_inline_markdown(paragraph, stripped)
+        if (
+            style_name == "cover_letter"
+            and cover_letter_sender_active
+            and not _is_date_line(stripped)
+            and not is_subject
+        ):
+            cover_letter_sender_started = True
+            paragraph.paragraph_format.space_after = Pt(2)
+            for run in paragraph.runs:
+                run.font.color.rgb = RGBColor(74, 85, 104)
         if is_subject:
             paragraph.paragraph_format.space_before = Pt(10)
             paragraph.paragraph_format.space_after = Pt(10)

@@ -7,25 +7,46 @@ semantische Obsidian-Suche, Google-Suche und Human-in-the-Loop Write-Back.
 
 ```mermaid
 flowchart LR
-    U[User] --> S[Streamlit App]
-    S --> C[Chat Storage]
-    S --> T[Tool Layer]
-    T --> R[ChromaDB RAG]
-    T --> V[Obsidian Vault]
-    T --> E[DOCX/Markdown/TXT Export]
-    S --> G[Google GenAI]
-    G --> W[Google Search]
+    U[User] --> UI[Streamlit UI]
+    UI --> A[Aqua Agent]
+    UI --> CS[Chat-Verwaltung]
+    CS --> JSON[Lokale JSON-Chats]
+    A --> ROUTER[Modell-Routing]
+    ROUTER --> MAIN[Flash oder Pro: Hauptchat]
+    ROUTER --> HELPER[Helper-Modell: Memory, Suche, OCR]
+    A --> STREAM[Live-Token-Streaming]
+    A --> TOOLS[Tool Layer]
+    TOOLS --> SPARSE[BM25-Suche]
+    TOOLS --> DENSE[ChromaDB-Vektorsuche]
+    SPARSE --> FUSION[Hybrid-RRF + FlashRank]
+    DENSE --> FUSION
+    FUSION --> VAULT[Obsidian Vault]
+    TOOLS --> MEMORY[3-stufiges Memory]
+    TOOLS --> N8N[n8n Webhook mit optionalem Secret]
+    N8N --> GOOGLE[Google Kalender, Tasks, Gmail-Entwürfe]
+    TOOLS --> DOCX[Professionelle DOCX-Exporte]
+    HELPER --> PDF[pypdf lokal, Gemini-OCR als Fallback]
 ```
 
 ## Features
 
 - Inkrementeller Obsidian-Markdown-Sync mit Metadaten und Smart Chunking
-- Lokale Persistenz in ChromaDB mit `gemini-embedding-001`
-- Semantische Vault-Suche mit optionalem Ordnerfilter
-- Human-in-the-Loop Notiz-Speicherung
-- Chat-Historie als lokale JSON-Dateien
-- Streamlit-UI mit Fokus-Auswahl und Multimodal-Uploads
-- DOCX-, Markdown- und TXT-Export
+- Hybride Vault-Suche: BM25-Keywords und ChromaDB-Vektorsuche, kombiniert
+  durch Reciprocal Rank Fusion und optionales FlashRank-Reranking
+- 3-stufiges Chat-Memory mit Rolling Summary, wichtigen Fakten/Artefakten
+  und aktuellen Nachrichten
+- Lokale PDF-Textextraktion mit `pypdf`; Gemini-OCR nur als Fallback für Scans
+  und weiterhin für Bilder
+- Live-Token-Streaming für Antworten und auswählbare Flash-/Pro-Hauptmodelle
+- Dual-Model-Routing: `GEMINI_HELPER_MODEL` für Nebenaufgaben und
+  `GEMINI_MODEL_OPTIONS` für die Modellauswahl
+- Abgesicherte, konfigurierbare n8n-Webhook-Integration für Google Kalender,
+  Google Tasks und Gmail-Entwürfe; optional geschützt mit `N8N_WEBHOOK_SECRET`
+- Professionelle `.docx`-Exporte für Lebensläufe und Anschreiben sowie
+  Markdown- und TXT-Export
+- Chat-Verwaltung mit Verlauf, Umbenennen, Löschen und nicht gespeicherten
+  temporären Chats
+- Human-in-the-Loop-Notizspeicherung und multimodale Uploads
 
 ## Screenshot
 
@@ -49,6 +70,14 @@ GEMINI_API_KEY=
 GEMINI_MODEL="gemini-2.5-flash"
 OBSIDIAN_VAULT_PATH="/Pfad/zum/Second Brain"
 DEFAULT_SAVE_FOLDER="System_Engineering"
+
+# Optional: separates Modell für Nebenaufgaben und Modelle in der Sidebar
+GEMINI_HELPER_MODEL="gemini-2.5-flash"
+GEMINI_MODEL_OPTIONS="gemini-2.5-flash,gemini-2.5-pro"
+
+# Optional: n8n Webhook; leer lassen, bis die eigene Integration konfiguriert ist
+N8N_WEBHOOK_URL=
+N8N_WEBHOOK_SECRET=
 ```
 
 ## Start

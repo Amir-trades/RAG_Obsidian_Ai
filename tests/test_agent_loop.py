@@ -2,10 +2,17 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from src import ingest
-from src.agent import TurnToolContext, _dispatch_tool, run_agent_turn
+from src.agent import (
+    TurnToolContext,
+    _dispatch_tool,
+    _extract_pdf_text_locally,
+    _prepare_uploads,
+    run_agent_turn,
+)
 from src.config import Config
 from src.retrieval import keyword_search
 from src import tools
+import pypdf
 
 
 def _function_call(name: str, arguments: dict[str, object]) -> object:
@@ -48,6 +55,58 @@ def test_n8n_dispatch_uses_safe_mock_response(
     )
 
     assert result == {"output": "Mock-n8n-Aktion: keine Live-Anfrage ausgeführt."}
+
+
+def test_n8n_dispatch_passes_configured_webhook_settings(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    config = Config(
+        gemini_api_key="",
+        gemini_model="gemini-2.5-flash",
+        obsidian_vault_path=tmp_path,
+        default_save_folder="Inbox",
+        n8n_webhook_url="https://n8n.example.test/webhook",
+        n8n_webhook_secret="test-secret",
+    )
+    calls: list[dict[str, str]] = []
+
+    def fake_action(
+        instruction: str,
+        *,
+        webhook_url: str | None = None,
+        webhook_secret: str | None = None,
+    ) -> str:
+        calls.append(
+            {
+                "instruction": instruction,
+                "webhook_url": webhook_url or "",
+                "webhook_secret": webhook_secret or "",
+            }
+        )
+        return "Erledigt"
+
+    monkeypatch.setattr(tools, "execute_n8n_action", fake_action)
+
+    result = _dispatch_tool(
+        "execute_n8n_action",
+        {"instruction": "Sende eine E-Mail."},
+        "Sende eine E-Mail.",
+        config,
+        False,
+        TurnToolContext(),
+        False,
+        {},
+    )
+
+    assert result == {"output": "Erledigt"}
+    assert calls == [
+        {
+            "instruction": "Sende eine E-Mail.",
+            "webhook_url": "https://n8n.example.test/webhook",
+            "webhook_secret": "test-secret",
+        }
+    ]
 
 
 class FakeModels:
@@ -264,3 +323,146 @@ def test_pdf_upload_extracts_text_into_attachments_context(tmp_path: Path) -> No
 
     assert "Musterweg 12, 12345 Musterstadt" in result.attachments_context
     assert "kein Textauszug verfügbar" not in result.attachments_context
+
+
+def test_pdf_text_is_extracted_locally_without_gemini_call(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        pypdf,
+        "PdfReader",
+        lambda _stream: SimpleNamespace(
+            pages=[
+                SimpleNamespace(extract_text=lambda: "Lokaler Textauszug " * 3),
+                SimpleNamespace(extract_text=lambda: "Weitere PDF-Seite"),
+            ]
+        ),
+    )
+    upload = SimpleNamespace(
+        name="text.pdf",
+        type="application/pdf",
+        getvalue=lambda: b"%PDF-1.4 local-text",
+    )
+
+    assert "Lokaler Textauszug" in _extract_pdf_text_locally(upload.getvalue())
+
+    def unexpected_gemini_call(*_args: object) -> str:
+        raise AssertionError("Text-PDFs must not use Gemini extraction.")
+
+    monkeypatch.setattr("src.agent._extract_binary_upload_text", unexpected_gemini_call)
+    _, extracted_texts = _prepare_uploads(
+        [upload],
+        client=object(),
+        model_name="helper-model",
+    )
+
+    assert "Lokaler Textauszug" in extracted_texts[0]
+
+
+def test_scan_pdf_uses_helper_model_for_ocr(monkeypatch) -> None:
+    upload = SimpleNamespace(
+        name="scan.pdf",
+        type="application/pdf",
+        getvalue=lambda: b"%PDF-1.4 scan",
+    )
+    monkeypatch.setattr("src.agent._extract_pdf_text_locally", lambda _data: "")
+    calls: list[tuple[str, str]] = []
+
+    def fake_extract(
+        _client: object,
+        model_name: str,
+        filename: str,
+        _file_part: object,
+    ) -> str:
+        calls.append((model_name, filename))
+        return "OCR-Ergebnis für den Scan."
+
+    monkeypatch.setattr("src.agent._extract_binary_upload_text", fake_extract)
+    _, extracted_texts = _prepare_uploads(
+        [upload],
+        client=object(),
+        model_name="gemini-helper",
+    )
+
+    assert calls == [("gemini-helper", "scan.pdf")]
+    assert "OCR-Ergebnis für den Scan." in extracted_texts[0]
+
+
+def test_agent_streams_final_response_chunks(tmp_path: Path) -> None:
+    chunks: list[str] = []
+
+    class StreamModels:
+        def generate_content(
+            self,
+            *,
+            model: str,
+            contents: list[object],
+            config: object,
+        ) -> object:
+            return SimpleNamespace(text="Non-streaming decision", candidates=[])
+
+        def generate_content_stream(
+            self,
+            *,
+            model: str,
+            contents: list[object],
+            config: object,
+        ):
+            yield SimpleNamespace(text="Antwort ")
+            yield SimpleNamespace(text="in Chunks.")
+
+    config = Config(
+        gemini_api_key="",
+        gemini_model="gemini-2.5-flash",
+        obsidian_vault_path=tmp_path,
+        default_save_folder="Inbox",
+    )
+
+    result = run_agent_turn(
+        prompt="Erkläre das.",
+        chat={"messages": [], "memory": {"summarized_until_index": 0}},
+        focus="Allrounder",
+        model_name="gemini-2.5-flash",
+        uploads=[],
+        config=config,
+        client=SimpleNamespace(models=StreamModels()),
+        on_text_chunk=chunks.append,
+    )
+
+    assert chunks == ["Antwort ", "in Chunks."]
+    assert result.reply_text == "Antwort in Chunks."
+
+
+def test_agent_falls_back_when_streaming_is_unavailable(tmp_path: Path) -> None:
+    chunks: list[str] = []
+
+    class NonStreamingModels:
+        def generate_content(
+            self,
+            *,
+            model: str,
+            contents: list[object],
+            config: object,
+        ) -> object:
+            return SimpleNamespace(text="Fallback-Antwort.", candidates=[])
+
+    config = Config(
+        gemini_api_key="",
+        gemini_model="gemini-2.5-flash",
+        obsidian_vault_path=tmp_path,
+        default_save_folder="Inbox",
+    )
+
+    result = run_agent_turn(
+        prompt="Erkläre das.",
+        chat={"messages": [], "memory": {"summarized_until_index": 0}},
+        focus="Allrounder",
+        model_name="gemini-2.5-flash",
+        uploads=[],
+        config=config,
+        client=SimpleNamespace(models=NonStreamingModels()),
+        on_text_chunk=chunks.append,
+    )
+
+    assert chunks == ["Fallback-Antwort."]
+    assert result.reply_text == "Fallback-Antwort."

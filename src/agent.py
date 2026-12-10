@@ -100,6 +100,25 @@ def _extract_binary_upload_text(
         return ""
 
 
+def _extract_pdf_text_locally(data: bytes) -> str:
+    from pypdf import PdfReader
+    from pypdf.errors import PdfReadError
+
+    try:
+        reader = PdfReader(io.BytesIO(data))
+        return "\n".join(
+            text
+            for page in reader.pages
+            if (text := (page.extract_text() or "").strip())
+        )
+    except (PdfReadError, OSError, EOFError, ValueError) as exc:
+        LOGGER.warning(
+            "Local PDF text extraction failed (%s).",
+            type(exc).__name__,
+        )
+        return ""
+
+
 def _prepare_uploads(
     uploads: list[Any],
     client: Any | None = None,
@@ -125,8 +144,19 @@ def _prepare_uploads(
                 mime_type=mime_type,
             )
             parts.append(file_part)
-            extracted = ""
-            if not mock and client is not None and model_name:
+            extracted = _extract_pdf_text_locally(data) if suffix == "pdf" else ""
+            if (
+                suffix == "pdf"
+                and len(extracted.strip()) < 40
+                and not mock
+                and client is not None
+                and model_name
+            ) or (
+                suffix != "pdf"
+                and not mock
+                and client is not None
+                and model_name
+            ):
                 extracted = _extract_binary_upload_text(
                     client,
                     model_name,
@@ -250,7 +280,9 @@ def _dispatch_tool(
             return {"output": "Mock-n8n-Aktion: keine Live-Anfrage ausgeführt."}
         return {
             "output": tools.execute_n8n_action(
-                str(arguments.get("instruction", ""))
+                str(arguments.get("instruction", "")),
+                webhook_url=config.n8n_webhook_url,
+                webhook_secret=config.n8n_webhook_secret,
             )
         }
     if name == "create_downloadable_file":
@@ -304,6 +336,44 @@ def _call_model(
         raise _gemini_error(exc) from exc
 
 
+def _stream_final_text(
+    client: Any,
+    model_name: str,
+    contents: list[Any],
+    config: Any,
+    on_text_chunk: Callable[[str], None],
+) -> str:
+    stream_method = getattr(client.models, "generate_content_stream", None)
+    if not callable(stream_method):
+        response = _call_model(client, model_name, contents, config)
+        text = str(getattr(response, "text", None) or "").strip()
+        if not text:
+            _, parts = _response_parts(response)
+            text = "\n".join(
+                str(getattr(part, "text", "") or "")
+                for part in parts
+                if getattr(part, "text", None)
+            ).strip()
+        if text:
+            on_text_chunk(text)
+        return text
+
+    chunks: list[str] = []
+    try:
+        for chunk in stream_method(
+            model=model_name,
+            contents=contents,
+            config=config,
+        ):
+            text = getattr(chunk, "text", None)
+            if isinstance(text, str) and text:
+                chunks.append(text)
+                on_text_chunk(text)
+    except Exception as exc:
+        raise _gemini_error(exc) from exc
+    return "".join(chunks).strip()
+
+
 def run_agent_turn(
     prompt: str,
     chat: dict[str, Any],
@@ -315,6 +385,7 @@ def run_agent_turn(
     on_status: Callable[[str], None] | None = None,
     mock: bool = False,
     client: Any | None = None,
+    on_text_chunk: Callable[[str], None] | None = None,
 ) -> AgentTurnResult:
     if not isinstance(prompt, str) or not prompt.strip():
         raise ValueError("prompt muss ein nicht-leerer String sein.")
@@ -339,7 +410,7 @@ def run_agent_turn(
     upload_parts, extracted_texts = _prepare_uploads(
         uploads,
         client=client,
-        model_name=model_name,
+        model_name=config.helper_model,
         mock=mock,
     )
     attachments_context = summarize_attachments_for_memory(
@@ -383,13 +454,14 @@ def run_agent_turn(
             if getattr(part, "function_call", None) is not None
         ]
         if not function_calls:
-            final_text = str(getattr(response, "text", None) or "").strip()
-            if not final_text:
-                final_text = "\n".join(
-                    str(getattr(part, "text", "") or "")
-                    for part in response_parts
-                    if getattr(part, "text", None)
-                ).strip()
+            if on_text_chunk is None:
+                final_text = str(getattr(response, "text", None) or "").strip()
+                if not final_text:
+                    final_text = "\n".join(
+                        str(getattr(part, "text", "") or "")
+                        for part in response_parts
+                        if getattr(part, "text", None)
+                    ).strip()
             break
 
         if model_content is not None:
@@ -451,8 +523,17 @@ def run_agent_turn(
         retry_config = types.GenerateContentConfig(
             system_instruction=system_instruction,
         )
-        response = _call_model(client, model_name, retry_contents, retry_config)
-        final_text = str(getattr(response, "text", None) or "").strip()
+        if on_text_chunk is None:
+            response = _call_model(client, model_name, retry_contents, retry_config)
+            final_text = str(getattr(response, "text", None) or "").strip()
+        else:
+            final_text = _stream_final_text(
+                client,
+                model_name,
+                retry_contents,
+                retry_config,
+                on_text_chunk,
+            )
         if not final_text:
             final_text = (
                 "Das Modell hat keine Textantwort erzeugt. Bitte frage erneut "
@@ -468,7 +549,3 @@ def run_agent_turn(
         saved_notes=context.saved_notes,
         attachments_context=attachments_context,
     )
-
-
-def stream_final_reply(text: str):
-    yield from re.findall(r"\S+\s*", text)
