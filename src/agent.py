@@ -172,6 +172,7 @@ def _tool_status(name: str) -> str:
         "list_vault_folders": "Prüfe Vault-Ordner…",
         "write_vault_note": "Schreibe in die Inbox…",
         "web_search": "Suche im Web…",
+        "execute_n8n_action": "Führe Google-/n8n-Aktion aus…",
         "create_downloadable_file": "Erstelle Dokument…",
     }.get(name, f"Führe Tool {name} aus…")
 
@@ -244,6 +245,14 @@ def _dispatch_tool(
             model=config.gemini_model,
             turn_context=context,
         )
+    if name == "execute_n8n_action":
+        if mock:
+            return {"output": "Mock-n8n-Aktion: keine Live-Anfrage ausgeführt."}
+        return {
+            "output": tools.execute_n8n_action(
+                str(arguments.get("instruction", ""))
+            )
+        }
     if name == "create_downloadable_file":
         path = tools.create_downloadable_file(
             content=str(arguments.get("content", "")),

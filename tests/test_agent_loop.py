@@ -2,9 +2,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from src import ingest
-from src.agent import run_agent_turn
+from src.agent import TurnToolContext, _dispatch_tool, run_agent_turn
 from src.config import Config
 from src.retrieval import keyword_search
+from src import tools
 
 
 def _function_call(name: str, arguments: dict[str, object]) -> object:
@@ -14,6 +15,39 @@ def _function_call(name: str, arguments: dict[str, object]) -> object:
         text=None,
         candidates=[SimpleNamespace(content=SimpleNamespace(parts=[part]))],
     )
+
+
+def test_n8n_dispatch_uses_safe_mock_response(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    config = Config(
+        gemini_api_key="",
+        gemini_model="gemini-2.5-flash",
+        obsidian_vault_path=tmp_path,
+        default_save_folder="Inbox",
+        export_dir=tmp_path / "exports",
+    )
+
+    def unexpected_live_call(_instruction: str) -> str:
+        raise AssertionError(
+            f"Mock mode must not call the n8n webhook: {_instruction}"
+        )
+
+    monkeypatch.setattr(tools, "execute_n8n_action", unexpected_live_call)
+
+    result = _dispatch_tool(
+        "execute_n8n_action",
+        {"instruction": "Sende eine E-Mail."},
+        "Sende eine E-Mail.",
+        config,
+        False,
+        TurnToolContext(),
+        True,
+        {},
+    )
+
+    assert result == {"output": "Mock-n8n-Aktion: keine Live-Anfrage ausgeführt."}
 
 
 class FakeModels:

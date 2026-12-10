@@ -430,7 +430,7 @@ def _render_history(chat: dict[str, Any], config: Config | None) -> None:
 
 def _render_welcome() -> None:
     st.markdown(
-        '<div class="aqua-welcome"><h2>Hallo! Womit starten wir heute?</h2>'
+        '<div class="aqua-welcome"><h2>Hallo Amir! Womit starten wir heute?</h2>'
         "<p>Dein zweites Gehirn für Notizen, Recherche und Dokumente.</p></div>",
         unsafe_allow_html=True,
     )

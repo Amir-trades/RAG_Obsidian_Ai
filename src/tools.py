@@ -9,6 +9,8 @@ import sys
 import unicodedata
 from typing import Any
 
+import requests
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
@@ -52,6 +54,21 @@ def _log_used_sources(
         session_state["used_sources"] = sources  # type: ignore[index]
     except (AttributeError, KeyError, TypeError):
         pass
+
+
+def execute_n8n_action(instruction: str) -> str:
+    """Führt Aktionen in externen Google-Diensten (Google Kalender Termine erstellen/ändern/löschen, Google Tasks Aufgaben erstellen/ändern/abhaken, Gmail E-Mails lesen/senden) über das n8n-Exoskelett aus. Übergib die klare Anweisung auf Deutsch."""
+    try:
+        response = requests.post(
+            "https://n8n.aqua-labs.tech/webhook/aqua-agent",
+            json={"prompt": instruction},
+            headers={"Content-Type": "application/json"},
+            timeout=90,
+        )
+        response.raise_for_status()
+        return str(response.json().get("output") or "")
+    except requests.exceptions.RequestException as exc:
+        return f"Die n8n-Aktion konnte nicht ausgeführt werden: {exc}"
 
 
 @dataclass(frozen=True)
@@ -521,6 +538,28 @@ def _python_function_declarations() -> list[object]:
                 "type": "object",
                 "properties": {"query": {"type": "string"}},
                 "required": ["query"],
+            },
+        ),
+        types.FunctionDeclaration(
+            name="execute_n8n_action",
+            description=(
+                "Führt Aktionen in externen Google-Diensten (Google Kalender "
+                "Termine erstellen/ändern/löschen, Google Tasks Aufgaben "
+                "erstellen/ändern/abhaken, Gmail E-Mails lesen/senden) über das "
+                "n8n-Exoskelett aus. Übergib die klare Anweisung auf Deutsch."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "instruction": {
+                        "type": "string",
+                        "description": (
+                            "Die konkrete Aktionsanweisung, z. B. 'Trage morgen "
+                            "um 14 Uhr ein Meeting mit Max in den Kalender ein.'"
+                        ),
+                    }
+                },
+                "required": ["instruction"],
             },
         ),
         types.FunctionDeclaration(

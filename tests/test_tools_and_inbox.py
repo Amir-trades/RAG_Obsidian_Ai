@@ -134,20 +134,88 @@ def test_read_note_traversal_and_visible_folder_listing(tmp_path: Path) -> None:
         tools.read_vault_note("../outside.md", vault_path=vault)
 
 
-def test_only_six_safe_tools_are_exposed_to_the_model() -> None:
-    declarations = tools._python_function_declarations()
+def test_execute_n8n_action_posts_instruction_and_returns_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, object]] = []
 
-    assert {
-        declaration.name
-        for declaration in declarations
-    } == {
+    class Response:
+        def raise_for_status(self) -> None:
+            pass
+
+        def json(self) -> dict[str, str]:
+            return {"output": "Termin wurde eingetragen."}
+
+    def fake_post(url: str, **kwargs: object) -> Response:
+        calls.append({"url": url, **kwargs})
+        return Response()
+
+    monkeypatch.setattr(tools.requests, "post", fake_post)
+
+    result = tools.execute_n8n_action("Trage morgen um 14 Uhr ein Meeting ein.")
+
+    assert result == "Termin wurde eingetragen."
+    assert calls == [
+        {
+            "url": "https://n8n.aqua-labs.tech/webhook/aqua-agent",
+            "json": {"prompt": "Trage morgen um 14 Uhr ein Meeting ein."},
+            "headers": {"Content-Type": "application/json"},
+            "timeout": 90,
+        }
+    ]
+
+
+def test_execute_n8n_action_has_model_guidance() -> None:
+    description = (
+        "Führt Aktionen in externen Google-Diensten (Google Kalender Termine "
+        "erstellen/ändern/löschen, Google Tasks Aufgaben erstellen/ändern/abhaken, "
+        "Gmail E-Mails lesen/senden) über das n8n-Exoskelett aus. Übergib die "
+        "klare Anweisung auf Deutsch."
+    )
+    declaration = next(
+        item
+        for item in tools._python_function_declarations()
+        if item.name == "execute_n8n_action"
+    )
+
+    assert tools.execute_n8n_action.__doc__ == description
+    assert declaration.description == description
+    assert declaration.parameters.required == ["instruction"]
+
+
+def test_execute_n8n_action_returns_readable_request_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail_post(url: str, **kwargs: object) -> None:
+        raise tools.requests.exceptions.Timeout(
+            f"{url} timed out after {kwargs['timeout']} seconds"
+        )
+
+    monkeypatch.setattr(tools.requests, "post", fail_post)
+
+    result = tools.execute_n8n_action("Sende eine E-Mail.")
+    assert "n8n-Aktion konnte nicht ausgeführt werden" in result
+    assert "timed out after 90 seconds" in result
+
+
+def test_seven_tools_are_exposed_to_the_model() -> None:
+    declarations = tools._python_function_declarations()
+    declaration_by_name = {
+        declaration.name: declaration for declaration in declarations
+    }
+
+    assert set(declaration_by_name) == {
         "search_vault",
         "read_vault_note",
         "list_vault_folders",
         "write_vault_note",
         "web_search",
+        "execute_n8n_action",
         "create_downloadable_file",
     }
+    assert declaration_by_name["execute_n8n_action"].parameters.required == [
+        "instruction"
+    ]
     assert "execute_note_save" not in {
         declaration.name for declaration in declarations
     }
