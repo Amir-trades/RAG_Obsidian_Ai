@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
 from datetime import datetime, timezone
@@ -122,10 +123,15 @@ def save_chat(
         raise ValueError("Ungültiger Chat-Pfad.")
 
     chat["updated_at"] = _utc_now()
-    chat_path.write_text(
-        json.dumps(chat, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    temporary_path = chat_path.with_name(f".{chat_path.name}.tmp")
+    try:
+        temporary_path.write_text(
+            json.dumps(chat, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        os.replace(temporary_path, chat_path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
     return str(chat_path)
 
 

@@ -91,6 +91,21 @@ def test_add_message_persists_per_message_metadata() -> None:
     assert message["attachments_context"] == "Dokumentauszug"
 
 
+def test_save_chat_replaces_atomically_without_temporary_files(
+    tmp_path: Path,
+) -> None:
+    chats_dir = tmp_path / "chats"
+    chat = chat_storage.create_chat(title="Atomic save")
+
+    saved_path_value = chat_storage.save_chat(chat, chats_dir)
+
+    assert saved_path_value is not None
+    saved_path = Path(saved_path_value)
+    assert saved_path.is_file()
+    assert json.loads(saved_path.read_text(encoding="utf-8"))["title"] == "Atomic save"
+    assert not list(chats_dir.glob(".*.tmp"))
+
+
 def test_delete_all_chats_only_removes_json_files(tmp_path: Path) -> None:
     chats_dir = tmp_path / "chats"
     chats_dir.mkdir()

@@ -1,6 +1,8 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from google import genai
 
 from src import ingest, retrieval, tools
 from src.config import Config
@@ -128,26 +130,176 @@ def test_read_note_traversal_and_visible_folder_listing(tmp_path: Path) -> None:
         "path": "Projects/Design/architecture.md",
         "content": "A safe note.",
         "truncated": False,
+        "total_chars": len("A safe note."),
     }
     assert tools.list_vault_folders(vault) == ["Projects", "Projects/Design"]
     with pytest.raises(ValueError, match="unzulässige Pfadsegmente"):
         tools.read_vault_note("../outside.md", vault_path=vault)
 
 
-def test_only_six_safe_tools_are_exposed_to_the_model() -> None:
-    declarations = tools._python_function_declarations()
+def test_read_vault_note_truncates_to_8000_and_reports_total_chars(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "long.md").write_text("x" * 9_000, encoding="utf-8")
 
-    assert {
-        declaration.name
-        for declaration in declarations
-    } == {
+    result = tools.read_vault_note("long.md", vault_path=vault)
+
+    assert len(result["content"]) == 8_000
+    assert result["truncated"] is True
+    assert result["total_chars"] == 9_000
+
+
+def test_web_search_defaults_to_helper_model(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    calls: list[str] = []
+
+    class FakeModels:
+        def generate_content(self, *, model: str, contents: str, config: object) -> object:
+            calls.append(model)
+            return SimpleNamespace(text="Search result", candidates=[])
+
+    class FakeClient:
+        def __init__(self, *, api_key: str) -> None:
+            assert api_key == "test-key"
+            self.models = FakeModels()
+
+    monkeypatch.setattr(genai, "Client", FakeClient)
+    monkeypatch.setattr(
+        "src.config.load_config",
+        lambda: Config(
+            gemini_api_key="test-key",
+            gemini_model="gemini-pro",
+            helper_model="gemini-helper",
+            obsidian_vault_path=tmp_path,
+            default_save_folder="Inbox",
+        ),
+    )
+
+    assert tools.web_search("query", api_key="test-key")["text"] == "Search result"
+    assert calls == ["gemini-helper"]
+
+
+def test_execute_n8n_action_posts_instruction_and_returns_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, object]] = []
+
+    class Response:
+        def raise_for_status(self) -> None:
+            pass
+
+        def json(self) -> dict[str, str]:
+            return {"output": "Termin wurde eingetragen."}
+
+    def fake_post(url: str, **kwargs: object) -> Response:
+        calls.append({"url": url, **kwargs})
+        return Response()
+
+    monkeypatch.setattr(tools.requests, "post", fake_post)
+
+    result = tools.execute_n8n_action(
+        "Trage morgen um 14 Uhr ein Meeting ein.",
+        webhook_url="https://n8n.example.test/webhook",
+        webhook_secret="test-secret",
+    )
+
+    assert result == "Termin wurde eingetragen."
+    assert calls == [
+        {
+            "url": "https://n8n.example.test/webhook",
+            "json": {"prompt": "Trage morgen um 14 Uhr ein Meeting ein."},
+            "headers": {
+                "Content-Type": "application/json",
+                "X-Aqua-Secret": "test-secret",
+            },
+            "timeout": 90,
+        }
+    ]
+
+
+def test_execute_n8n_action_returns_missing_url_message(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    config = Config(
+        gemini_api_key="",
+        gemini_model="gemini-2.5-flash",
+        obsidian_vault_path=tmp_path,
+        default_save_folder="Inbox",
+    )
+    monkeypatch.setattr("src.config.load_config", lambda: config)
+
+    def unexpected_post(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("A request must not be sent without a webhook URL.")
+
+    monkeypatch.setattr(tools.requests, "post", unexpected_post)
+
+    assert (
+        tools.execute_n8n_action("Sende eine E-Mail.")
+        == "N8N_WEBHOOK_URL ist nicht in .env konfiguriert."
+    )
+
+
+def test_execute_n8n_action_has_model_guidance() -> None:
+    description = (
+        "Führt Aktionen in externen Google-Diensten (Google Kalender Termine "
+        "erstellen/ändern/löschen, Google Tasks Aufgaben erstellen/ändern/abhaken, "
+        "Gmail E-Mails lesen/senden) über das n8n-Exoskelett aus. Übergib die "
+        "klare Anweisung auf Deutsch."
+    )
+    declaration = next(
+        item
+        for item in tools._python_function_declarations()
+        if item.name == "execute_n8n_action"
+    )
+
+    assert tools.execute_n8n_action.__doc__ == description
+    assert declaration.description == description
+    assert declaration.parameters.required == ["instruction"]
+
+
+def test_execute_n8n_action_returns_readable_request_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail_post(url: str, **kwargs: object) -> None:
+        raise tools.requests.exceptions.Timeout(
+            f"{url} timed out after {kwargs['timeout']} seconds"
+        )
+
+    monkeypatch.setattr(tools.requests, "post", fail_post)
+
+    result = tools.execute_n8n_action(
+        "Sende eine E-Mail.",
+        webhook_url="https://n8n.example.test/webhook",
+        webhook_secret="do-not-leak-this-secret",
+    )
+    assert "n8n-Aktion konnte nicht ausgeführt werden" in result
+    assert "Timeout" in result
+    assert "do-not-leak-this-secret" not in result
+
+
+def test_seven_tools_are_exposed_to_the_model() -> None:
+    declarations = tools._python_function_declarations()
+    declaration_by_name = {
+        declaration.name: declaration for declaration in declarations
+    }
+
+    assert set(declaration_by_name) == {
         "search_vault",
         "read_vault_note",
         "list_vault_folders",
         "write_vault_note",
         "web_search",
+        "execute_n8n_action",
         "create_downloadable_file",
     }
+    assert declaration_by_name["execute_n8n_action"].parameters.required == [
+        "instruction"
+    ]
     assert "execute_note_save" not in {
         declaration.name for declaration in declarations
     }

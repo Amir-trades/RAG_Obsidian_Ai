@@ -16,12 +16,14 @@ def _config(
     *,
     summary_threshold: int = 10,
     recent_turns: int = 8,
+    helper_model: str = "gemini-2.5-flash",
 ) -> Config:
     return Config(
         gemini_api_key="",
         gemini_model="gemini-2.5-flash",
         obsidian_vault_path=Path("/tmp/vault"),
         default_save_folder="System_Engineering",
+        helper_model=helper_model,
         memory_summary_threshold=summary_threshold,
         memory_recent_turns=recent_turns,
     )
@@ -69,6 +71,32 @@ def test_compression_waits_until_threshold_is_exceeded() -> None:
 
     assert not maybe_compress_memory(chat, _config(), mock=True)
     assert chat["memory"]["summarized_until_index"] == 0
+
+
+def test_memory_compression_uses_helper_model() -> None:
+    calls: list[str] = []
+
+    class FakeModels:
+        def generate_content(self, *, model: str, contents: str) -> object:
+            calls.append(model)
+            return SimpleNamespace(
+                text='{"summary":"Kurzfassung","pinned_facts":[],"active_artifacts":[]}'
+            )
+
+    chat = {
+        "messages": [
+            {"role": "user", "content": "Older message"},
+            {"role": "assistant", "content": "Older response"},
+        ],
+        "memory": {"summary": "", "summarized_until_index": 0},
+    }
+
+    assert maybe_compress_memory(
+        chat,
+        _config(summary_threshold=1, recent_turns=0, helper_model="gemini-helper"),
+        client=SimpleNamespace(models=FakeModels()),
+    )
+    assert calls == ["gemini-helper"]
 
 
 def test_attachment_context_is_carried_into_follow_up_contents() -> None:

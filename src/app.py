@@ -14,7 +14,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 st.set_page_config(page_title="Aqua", page_icon="🌊", layout="wide")
 
-from src.agent import run_agent_turn, stream_final_reply
+from src.agent import run_agent_turn
 from src.chat_storage import (
     add_message,
     create_chat,
@@ -78,7 +78,6 @@ def _initialize_state(config: Config | None) -> None:
     model_default = config.gemini_model if config else FALLBACK_MODEL
     st.session_state.setdefault("model", model_default)
     st.session_state.setdefault("allow_auto_inbox_write", True)
-    st.session_state.setdefault("used_sources", [])
     st.session_state.setdefault("auto_synced", False)
     st.session_state.setdefault("sync_message", "")
 
@@ -200,6 +199,11 @@ def _render_chat_sidebar(config: Config | None) -> None:
                 dict.fromkeys(
                     [
                         config.gemini_model if config else FALLBACK_MODEL,
+                        *(
+                            config.model_options
+                            if config
+                            else ("gemini-2.5-flash", "gemini-2.5-pro")
+                        ),
                         st.session_state.model,
                         FALLBACK_MODEL,
                     ]
@@ -430,7 +434,7 @@ def _render_history(chat: dict[str, Any], config: Config | None) -> None:
 
 def _render_welcome() -> None:
     st.markdown(
-        '<div class="aqua-welcome"><h2>Hallo! Womit starten wir heute?</h2>'
+        '<div class="aqua-welcome"><h2>Hallo Amir! Womit starten wir heute?</h2>'
         "<p>Dein zweites Gehirn für Notizen, Recherche und Dokumente.</p></div>",
         unsafe_allow_html=True,
     )
@@ -459,27 +463,40 @@ def _process_user_turn(
     chat_context = {**chat, "messages": list(chat.get("messages", []))}
     result = None
     error_message = None
-    try:
-        with st.status("Aqua arbeitet…", expanded=True) as status:
-            def on_status(step: str) -> None:
-                status.write(step)
-                status.update(label=step)
+    with st.chat_message("user"):
+        st.markdown(prompt)
+        for upload in uploads:
+            st.caption(f"📎 {upload.name}")
+    with st.chat_message("assistant"):
+        response_placeholder = st.empty()
+        streamed_chunks: list[str] = []
 
-            result = run_agent_turn(
-                prompt=prompt,
-                chat=chat_context,
-                focus=st.session_state.focus,
-                model_name=st.session_state.model,
-                uploads=uploads,
-                config=agent_config,
-                allow_auto_inbox_write=st.session_state.allow_auto_inbox_write,
-                on_status=on_status,
-                mock=mock_mode,
-            )
-            status.update(label="Fertig", state="complete")
-    except Exception as exc:
-        error_message = f"Anfrage fehlgeschlagen ({type(exc).__name__})."
-        st.error(error_message)
+        def on_text_chunk(chunk: str) -> None:
+            streamed_chunks.append(chunk)
+            response_placeholder.markdown("".join(streamed_chunks))
+
+        try:
+            with st.status("Aqua arbeitet…", expanded=True) as status:
+                def on_status(step: str) -> None:
+                    status.write(step)
+                    status.update(label=step)
+
+                result = run_agent_turn(
+                    prompt=prompt,
+                    chat=chat_context,
+                    focus=st.session_state.focus,
+                    model_name=st.session_state.model,
+                    uploads=uploads,
+                    config=agent_config,
+                    allow_auto_inbox_write=st.session_state.allow_auto_inbox_write,
+                    on_status=on_status,
+                    mock=mock_mode,
+                    on_text_chunk=on_text_chunk,
+                )
+                status.update(label="Fertig", state="complete")
+        except Exception as exc:
+            error_message = f"Anfrage fehlgeschlagen ({type(exc).__name__})."
+            st.error(error_message)
 
     if result is None:
         result_text = error_message or "Die Anfrage konnte nicht verarbeitet werden."
@@ -501,6 +518,7 @@ def _process_user_turn(
         if isinstance(chat_context.get("memory"), dict):
             chat["memory"] = chat_context["memory"]
 
+    response_placeholder.markdown(result_text)
     add_message(
         chat,
         "user",
@@ -508,8 +526,6 @@ def _process_user_turn(
         attachments_context=attachments_context,
         attachment_names=[str(upload.name) for upload in uploads],
     )
-    with st.chat_message("assistant"):
-        st.write_stream(stream_final_reply(result_text))
     add_message(
         chat,
         "assistant",

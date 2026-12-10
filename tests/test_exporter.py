@@ -3,7 +3,7 @@ from pathlib import Path
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
-from docx.shared import Cm
+from docx.shared import Cm, Pt, RGBColor
 
 from src import exporter
 
@@ -89,6 +89,86 @@ def test_cv_alias_uses_compact_margins_and_borderless_two_column_table(
         borders.find(qn(f"w:{edge}")).get(qn("w:val"))
         for edge in ("top", "left", "bottom", "right", "insideH", "insideV")
     ] == ["nil"] * 6
+
+
+def test_cv_formats_contact_line_and_keeps_table_rows_together(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(exporter, "EXPORT_DIR", tmp_path)
+    path = exporter.markdown_to_docx(
+        "# Max Mustermann\n\n"
+        "Berlin | +49 123 456 789 | max@example.com\n\n"
+        "## Berufserfahrung\n\n"
+        "| Zeitraum | Station |\n|---|---|\n| 2024–heute | **Aqua** |\n",
+        "cv_contacts",
+        "cv",
+    )
+    document = Document(path)
+
+    contact = next(
+        paragraph
+        for paragraph in document.paragraphs
+        if "max@example.com" in paragraph.text
+    )
+    assert contact.alignment == WD_ALIGN_PARAGRAPH.CENTER
+    assert contact.paragraph_format.space_after == Pt(3)
+    assert contact.runs[0].font.color.rgb == RGBColor(74, 85, 104)
+    assert document.tables[0].rows[1]._tr.trPr.find(qn("w:cantSplit")) is not None
+    assert document.tables[0].cell(0, 0).paragraphs[0].paragraph_format.keep_with_next
+
+
+def test_cover_letter_compacts_and_colors_sender_block(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(exporter, "EXPORT_DIR", tmp_path)
+    path = exporter.markdown_to_docx(
+        "Max Mustermann\nMusterstraße 1\n\n"
+        "Unternehmen GmbH\nPersonalabteilung\n\n"
+        "2. Januar 2026\n\nBetreff: Bewerbung\n\nBrieftext.",
+        "cover_sender",
+        "cover_letter",
+    )
+    document = Document(path)
+
+    sender_paragraphs = document.paragraphs[:2]
+    assert all(
+        paragraph.paragraph_format.space_after == Pt(2)
+        for paragraph in sender_paragraphs
+    )
+    assert all(
+        run.font.color.rgb == RGBColor(74, 85, 104)
+        for paragraph in sender_paragraphs
+        for run in paragraph.runs
+    )
+    recipient = next(
+        paragraph for paragraph in document.paragraphs if "Unternehmen" in paragraph.text
+    )
+    assert recipient.paragraph_format.space_after != Pt(2)
+
+
+def test_cover_letter_without_sender_keeps_body_style_after_date(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(exporter, "EXPORT_DIR", tmp_path)
+    path = exporter.markdown_to_docx(
+        "2. Januar 2026\n\nBetreff: Bewerbung\n\nBrieftext.",
+        "cover_without_sender",
+        "cover_letter",
+    )
+    document = Document(path)
+    body = next(
+        paragraph
+        for paragraph in document.paragraphs
+        if "Brieftext" in paragraph.text
+    )
+
+    assert all(
+        run.font.color.rgb != RGBColor(74, 85, 104)
+        for run in body.runs
+    )
 
 
 def test_exporter_rejects_unknown_style(tmp_path: Path, monkeypatch) -> None:

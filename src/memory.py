@@ -162,7 +162,7 @@ def maybe_compress_memory(
         )
         try:
             response = client.models.generate_content(
-                model=config.gemini_model,
+                model=config.helper_model,
                 contents=prompt,
             )
             response_text = getattr(response, "text", None)
