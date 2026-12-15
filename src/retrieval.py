@@ -27,6 +27,9 @@ class RetrievalResult:
     heading_path: str
     score: float
     retrieval_method: str
+    status: str = ""
+    note_date: str = ""
+    is_archived: bool = False
 
 
 def tokenize_for_bm25(text: str) -> list[str]:
@@ -49,6 +52,30 @@ def _corpus_signature(path: Path) -> tuple[str, int, int]:
     return str(path), stat.st_mtime_ns, stat.st_size
 
 
+def _normalize_folder(folder: str) -> str:
+    return folder.replace("\\", "/").strip("/")
+
+
+def _matches_folder_filter(
+    path: str,
+    category: str,
+    folders: tuple[str, ...] | list[str] | None,
+) -> bool:
+    if not folders:
+        return True
+    normalized_path = path.replace("\\", "/").lstrip("/")
+    for folder in folders:
+        normalized = _normalize_folder(folder)
+        if not normalized:
+            continue
+        if "/" in normalized:
+            if normalized_path == normalized or normalized_path.startswith(f"{normalized}/"):
+                return True
+        elif category == normalized or normalized_path.startswith(f"{normalized}/"):
+            return True
+    return False
+
+
 @lru_cache(maxsize=32)
 def _cached_bm25(
     path_string: str,
@@ -69,7 +96,11 @@ def _cached_bm25(
         entry
         for entry in payload
         if isinstance(entry, dict)
-        and (folders is None or str(entry.get("category", "")) in folders)
+        and _matches_folder_filter(
+            str(entry.get("path", "")),
+            str(entry.get("category", "")),
+            folders,
+        )
     )
     if not documents:
         return (), None
@@ -112,16 +143,28 @@ def keyword_search(
     results: list[RetrievalResult] = []
     for score, item in ranked:
         relative_path = str(item.get("path", ""))
+        category = str(item.get("category", "root"))
+        status = str(item.get("status", ""))
+        is_archived = bool(item.get("is_archived", False)) or (
+            category.casefold() == "archiv"
+            or (
+                status.casefold() in {"archiviert", "archived"}
+                and category.casefold() != "studium"
+            )
+        )
         results.append(
             RetrievalResult(
                 chunk_id=str(item.get("id") or f"{relative_path}:{item.get('chunk_index', 0)}"),
                 text=str(item.get("text", "")),
                 filename=str(item.get("filename", Path(relative_path).name)),
                 path=relative_path,
-                category=str(item.get("category", "root")),
+                category=category,
                 heading_path=str(item.get("heading_path", "")),
                 score=score,
                 retrieval_method="bm25_only",
+                status=status,
+                note_date=str(item.get("note_date", "")),
+                is_archived=is_archived,
             )
         )
     return results
@@ -148,16 +191,26 @@ def _vector_search(
         return []
 
     where = None
+    has_subfolder_filter = False
     if folder_filter:
-        where = (
-            {"category": folder_filter[0]}
-            if len(folder_filter) == 1
-            else {"category": {"$in": folder_filter}}
+        normalized_filters = [
+            normalized
+            for folder in folder_filter
+            if (normalized := _normalize_folder(folder))
+        ]
+        has_subfolder_filter = any("/" in folder for folder in normalized_filters)
+        top_categories = list(
+            dict.fromkeys(folder.split("/", 1)[0] for folder in normalized_filters)
         )
+        if len(top_categories) == 1:
+            where = {"category": top_categories[0]}
+        elif top_categories:
+            where = {"category": {"$in": top_categories}}
     query_vector = embed_texts([query], config.gemini_api_key)[0]
+    fetch_limit = 60 if has_subfolder_filter else 20
     response = collection.query(
         query_embeddings=[query_vector],
-        n_results=min(20, count),
+        n_results=min(fetch_limit, count),
         where=where,
         include=["documents", "metadatas", "distances"],
     )
@@ -168,20 +221,36 @@ def _vector_search(
     for index, text in enumerate(documents):
         metadata = metadatas[index] if index < len(metadatas) else {}
         path = str(metadata.get("path", ""))
+        category = str(metadata.get("category", "root"))
+        if folder_filter and not _matches_folder_filter(path, category, folder_filter):
+            continue
         chunk_index = metadata.get("chunk_index", index)
         distance = distances[index] if index < len(distances) else 0.0
+        status = str(metadata.get("status", ""))
+        is_archived = bool(metadata.get("is_archived", False)) or (
+            category.casefold() == "archiv"
+            or (
+                status.casefold() in {"archiviert", "archived"}
+                and category.casefold() != "studium"
+            )
+        )
         results.append(
             RetrievalResult(
                 chunk_id=f"{path}:{chunk_index}",
                 text=str(text),
                 filename=str(metadata.get("filename", Path(path).name)),
                 path=path,
-                category=str(metadata.get("category", "root")),
+                category=category,
                 heading_path=str(metadata.get("heading_path", "")),
                 score=float(distance or 0.0),
                 retrieval_method="vector",
+                status=status,
+                note_date=str(metadata.get("note_date", "")),
+                is_archived=is_archived,
             )
         )
+        if len(results) >= 20:
+            break
     return results
 
 
@@ -280,6 +349,26 @@ def rerank_candidates(
         return fallback
 
 
+def apply_freshness_weighting(
+    results: list[RetrievalResult],
+) -> list[RetrievalResult]:
+    weighted: list[RetrievalResult] = []
+    for item in results:
+        archived = item.is_archived or item.category.casefold() == "archiv"
+        status = item.status.casefold()
+        if archived or (
+            status in {"archiviert", "archived"}
+            and item.category.casefold() != "studium"
+        ):
+            multiplier = 0.65
+        elif status == "erledigt":
+            multiplier = 0.85
+        else:
+            multiplier = 1.0
+        weighted.append(replace(item, score=item.score * multiplier, is_archived=archived))
+    return sorted(weighted, key=lambda entry: (-entry.score, entry.chunk_id))
+
+
 def hybrid_search_and_rerank(
     query: str,
     folder_filter: list[str] | None = None,
@@ -313,11 +402,12 @@ def hybrid_search_and_rerank(
         sparse_results,
         pool_size=pool_size,
     )
-    return rerank_candidates(
+    reranked = rerank_candidates(
         query,
         candidates,
-        top_n=top_n,
+        top_n=min(len(candidates), max(top_n * 2, top_n)),
         model_name=model_name,
         enabled=reranker_enabled,
         mock=mock,
     )
+    return apply_freshness_weighting(reranked)[:top_n]

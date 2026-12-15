@@ -430,3 +430,396 @@ def test_sync_vault_batches_across_files_and_checkpoints_on_partial_failure(
     saved_state = json.loads(state_path.read_text(encoding="utf-8"))
     assert 0 < len(saved_state) < 30
     assert corpus_path.is_file()
+
+
+def test_scan_markdown_files_skips_copilot_directory(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    (vault / "copilot" / "skills").mkdir(parents=True)
+    (vault / "Notizen").mkdir(parents=True)
+    (vault / "copilot" / "skills" / "prompt.md").write_text("plugin data", encoding="utf-8")
+    real_note = vault / "Notizen" / "echte_notiz.md"
+    real_note.write_text("# Echte Notiz\n\nInhalt.", encoding="utf-8")
+
+    found = ingest.scan_markdown_files(vault)
+
+    assert found == [real_note]
+
+
+def test_sync_vault_preserves_existing_chroma_chunks_when_embedding_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import chromadb
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    note = vault / "note.md"
+    note.write_text("# Note\n\nUpdated content.", encoding="utf-8")
+
+    chroma_dir = tmp_path / "chroma"
+    corpus_path = tmp_path / "bm25_corpus.json"
+    state_path = tmp_path / "sync_state.json"
+    ingest._atomic_write_json(state_path, {"note.md": 1.0})
+    monkeypatch.setattr(ingest, "CHROMA_DIR", chroma_dir)
+    monkeypatch.setattr(ingest, "BM25_CORPUS_PATH", corpus_path)
+    monkeypatch.setattr(ingest, "SYNC_STATE_PATH", state_path)
+
+    deleted_paths: list[str] = []
+
+    class FakeCollection:
+        def get(self, *, include: list[str] | None = None) -> dict[str, object]:
+            del include
+            return {"metadatas": [{"path": "note.md"}]}
+
+        def delete(self, *, where: dict[str, object]) -> None:
+            deleted_paths.append(str(where.get("path", "")))
+
+        def upsert(self, *, ids, embeddings, documents, metadatas) -> None:
+            raise AssertionError("upsert must not run when embedding fails")
+
+    class FakeClient:
+        def __init__(self, *, path: str) -> None:
+            del path
+
+        def get_or_create_collection(self, name: str) -> FakeCollection:
+            del name
+            return FakeCollection()
+
+    monkeypatch.setattr(chromadb, "PersistentClient", FakeClient)
+
+    def failing_embed(texts: list[str], api_key: str) -> list[list[float]]:
+        del texts, api_key
+        raise RuntimeError("429 RESOURCE_EXHAUSTED")
+
+    monkeypatch.setattr(ingest, "embed_texts", failing_embed)
+
+    result = ingest.sync_vault(vault_path=vault, api_key="test-key", mock=False)
+
+    assert len(result.errors) == 1
+    assert deleted_paths == []
+
+
+def test_sync_vault_reconciles_chroma_orphans_and_missing_files(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import chromadb
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    present_note = vault / "present.md"
+    missing_in_chroma = vault / "missing_in_chroma.md"
+    empty_note = vault / "empty.md"
+    present_note.write_text("# Present\n\nAlready embedded.", encoding="utf-8")
+    missing_in_chroma.write_text("# Missing\n\nNeeds embedding.", encoding="utf-8")
+    empty_note.write_text("   \n", encoding="utf-8")
+
+    chroma_dir = tmp_path / "chroma"
+    corpus_path = tmp_path / "bm25_corpus.json"
+    state_path = tmp_path / "sync_state.json"
+    # sync_state claims all 3 files are already synced and does NOT know about orphan.md
+    ingest._atomic_write_json(
+        state_path,
+        {
+            "present.md": present_note.stat().st_mtime,
+            "missing_in_chroma.md": missing_in_chroma.stat().st_mtime,
+            "empty.md": empty_note.stat().st_mtime,
+        },
+    )
+    monkeypatch.setattr(ingest, "CHROMA_DIR", chroma_dir)
+    monkeypatch.setattr(ingest, "BM25_CORPUS_PATH", corpus_path)
+    monkeypatch.setattr(ingest, "SYNC_STATE_PATH", state_path)
+
+    deleted_paths: list[str] = []
+    upserted_paths: list[str] = []
+
+    class FakeCollection:
+        def get(self, *, include: list[str] | None = None) -> dict[str, object]:
+            del include
+            return {
+                "metadatas": [
+                    {"path": "present.md"},
+                    {"path": "orphan.md"},
+                ]
+            }
+
+        def delete(self, *, where: dict[str, object]) -> None:
+            deleted_paths.append(str(where.get("path", "")))
+
+        def upsert(self, *, ids, embeddings, documents, metadatas) -> None:
+            del ids, embeddings, documents
+            for meta in metadatas:
+                upserted_paths.append(str(meta["path"]))
+
+    class FakeClient:
+        def __init__(self, *, path: str) -> None:
+            del path
+
+        def get_or_create_collection(self, name: str) -> FakeCollection:
+            del name
+            return FakeCollection()
+
+    monkeypatch.setattr(chromadb, "PersistentClient", FakeClient)
+    monkeypatch.setattr(
+        ingest,
+        "embed_texts",
+        lambda texts, api_key: [[0.5, 0.5] for _ in texts],
+    )
+
+    result = ingest.sync_vault(vault_path=vault, api_key="test-key", mock=False)
+
+    assert result.errors == []
+    assert "orphan.md" in deleted_paths
+    assert upserted_paths == ["missing_in_chroma.md"]
+    assert result.chunks_embedded == 1
+    assert result.deleted_files == 1
+
+
+def test_bm25_supports_subfolder_filter(tmp_path: Path) -> None:
+    corpus = tmp_path / "bm25_corpus.json"
+    corpus.write_text(
+        json.dumps(
+            [
+                {
+                    "id": "Notizen/Studium/vwl.md:0",
+                    "text": "Makroökonomie beschäftigt sich mit BIP und Inflation.",
+                    "path": "Notizen/Studium/vwl.md",
+                    "category": "Notizen",
+                    "filename": "vwl.md",
+                    "heading_path": "# Makroökonomie",
+                    "chunk_index": 0,
+                },
+                {
+                    "id": "Notizen/Persönlich/journal.md:0",
+                    "text": "Persönliche Gedanken zur Makroökonomie im Alltag.",
+                    "path": "Notizen/Persönlich/journal.md",
+                    "category": "Notizen",
+                    "filename": "journal.md",
+                    "heading_path": "# Alltag",
+                    "chunk_index": 0,
+                },
+                {
+                    "id": "Notizen/Studium/bwl.md:0",
+                    "text": "Kostenrechnung und Deckungsbeitrag in der BWL.",
+                    "path": "Notizen/Studium/bwl.md",
+                    "category": "Notizen",
+                    "filename": "bwl.md",
+                    "heading_path": "# BWL",
+                    "chunk_index": 0,
+                },
+                {
+                    "id": "Notizen/Studium/statistik.md:0",
+                    "text": "Hypothesentests und Normalverteilung in der Statistik.",
+                    "path": "Notizen/Studium/statistik.md",
+                    "category": "Notizen",
+                    "filename": "statistik.md",
+                    "heading_path": "# Statistik",
+                    "chunk_index": 0,
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    results = retrieval.keyword_search(
+        "Makroökonomie",
+        folder_filter=["Notizen/Studium"],
+        corpus_path=corpus,
+    )
+
+    assert [item.path for item in results] == ["Notizen/Studium/vwl.md"]
+
+
+def test_vector_search_supports_subfolder_filter(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import chromadb
+
+    captured_where: list[object] = []
+
+    class FakeCollection:
+        def count(self) -> int:
+            return 2
+
+        def query(self, *, query_embeddings, n_results, where, include) -> dict[str, object]:
+            del query_embeddings, n_results, include
+            captured_where.append(where)
+            return {
+                "documents": [["VWL Inhalt", "Privat Inhalt"]],
+                "metadatas": [[
+                    {
+                        "path": "Notizen/Studium/vwl.md",
+                        "category": "Notizen",
+                        "filename": "vwl.md",
+                        "chunk_index": 0,
+                        "heading_path": "# VWL",
+                    },
+                    {
+                        "path": "Notizen/Persönlich/journal.md",
+                        "category": "Notizen",
+                        "filename": "journal.md",
+                        "chunk_index": 0,
+                        "heading_path": "# Privat",
+                    },
+                ]],
+                "distances": [[0.1, 0.2]],
+            }
+
+    class FakeClient:
+        def __init__(self, *, path: str) -> None:
+            del path
+
+        def get_or_create_collection(self, name: str) -> FakeCollection:
+            del name
+            return FakeCollection()
+
+    monkeypatch.setattr(chromadb, "PersistentClient", FakeClient)
+    monkeypatch.setattr(ingest, "embed_texts", lambda texts, api_key: [[0.1, 0.2]])
+
+    config = Config(
+        gemini_api_key="test-key",
+        gemini_model="gemini-2.5-flash",
+        obsidian_vault_path=tmp_path,
+        default_save_folder="System_Engineering",
+    )
+
+    results = retrieval._vector_search(
+        "Makroökonomie",
+        folder_filter=["Notizen/Studium"],
+        config=config,
+    )
+
+    assert captured_where == [{"category": "Notizen"}]
+    assert [item.path for item in results] == ["Notizen/Studium/vwl.md"]
+
+
+def test_parse_frontmatter_and_archive_prefix_in_ingest(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    vault = tmp_path / "vault"
+    (vault / "Archiv" / "Projekte").mkdir(parents=True)
+    (vault / "Notizen").mkdir(parents=True)
+
+    archived_note = vault / "Archiv" / "Projekte" / "altes_projekt.md"
+    archived_note.write_text(
+        "---\ntitel: Altes Projekt\nerfasst: 2026-11-30\nstatus: archiviert\n---\n\n"
+        "# Altes Projekt\n\nAbgehaktes Projekt.",
+        encoding="utf-8",
+    )
+    active_done = vault / "Notizen" / "task.md"
+    active_done.write_text(
+        "---\ndatum: 2026-12-01\nstatus: erledigt\n---\n\n# Aufgabe\n\nFertig.",
+        encoding="utf-8",
+    )
+
+    parsed = ingest.parse_frontmatter(archived_note.read_text(encoding="utf-8"))
+    assert parsed["status"] == "archiviert"
+    assert parsed["note_date"] == "2026-11-30"
+
+    corpus_path = tmp_path / "bm25_corpus.json"
+    state_path = tmp_path / "sync_state.json"
+    monkeypatch.setattr(ingest, "BM25_CORPUS_PATH", corpus_path)
+    monkeypatch.setattr(ingest, "SYNC_STATE_PATH", state_path)
+
+    ingest.sync_vault(vault_path=vault, mock=True)
+    corpus = {entry["path"]: entry for entry in json.loads(corpus_path.read_text(encoding="utf-8"))}
+
+    archived_entry = corpus["Archiv/Projekte/altes_projekt.md"]
+    assert archived_entry["is_archived"] is True
+    assert archived_entry["status"] == "archiviert"
+    assert archived_entry["note_date"] == "2026-11-30"
+    assert "[ARCHIV | Datei: Archiv/Projekte/altes_projekt.md | Stand: 2026-11-30" in archived_entry["text"]
+
+    done_entry = corpus["Notizen/task.md"]
+    assert done_entry["is_archived"] is False
+    assert done_entry["status"] == "erledigt"
+    assert done_entry["note_date"] == "2026-12-01"
+    assert "Status: erledigt" in done_entry["text"]
+
+    # Completed uni module in Studium/ with status: archiviert stays active reference knowledge
+    (vault / "Studium").mkdir(parents=True)
+    uni_module = vault / "Studium" / "Mathe 1.md"
+    uni_module.write_text("---\nstatus: archiviert\n---\n\n# Mathe 1\n\nGrundlagen.", encoding="utf-8")
+    uni_meta = ingest.extract_markdown_metadata(uni_module, vault)
+    assert uni_meta.is_archived is False
+
+
+def test_force_reindex_and_remove_single_file_from_index(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    note = vault / "note.md"
+    note.write_text("# Note\n\nContent.", encoding="utf-8")
+
+    corpus_path = tmp_path / "bm25_corpus.json"
+    state_path = tmp_path / "sync_state.json"
+    monkeypatch.setattr(ingest, "BM25_CORPUS_PATH", corpus_path)
+    monkeypatch.setattr(ingest, "SYNC_STATE_PATH", state_path)
+
+    first = ingest.sync_vault(vault_path=vault, mock=True)
+    assert first.changed_files == 1
+    second = ingest.sync_vault(vault_path=vault, mock=True)
+    assert second.changed_files == 0
+    forced = ingest.sync_vault(vault_path=vault, mock=True, force_reindex=True)
+    assert forced.changed_files == 1
+
+    ingest.remove_single_file_from_index("note.md", mock=True)
+    assert json.loads(corpus_path.read_text(encoding="utf-8")) == []
+    assert "note.md" not in json.loads(state_path.read_text(encoding="utf-8"))
+
+
+def test_apply_freshness_weighting_prioritizes_active_over_archived() -> None:
+    archived = retrieval.RetrievalResult(
+        chunk_id="Archiv/Projekte/alt.md:0",
+        text="[ARCHIV] Altes Projekt",
+        filename="alt.md",
+        path="Archiv/Projekte/alt.md",
+        category="Archiv",
+        heading_path="# Alt",
+        score=0.90,
+        retrieval_method="hybrid+rerank",
+        status="archiviert",
+        note_date="2026-10-01",
+        is_archived=True,
+    )
+    active = retrieval.RetrievalResult(
+        chunk_id="Projekte/neu.md:0",
+        text="Aktuelles Projekt",
+        filename="neu.md",
+        path="Projekte/neu.md",
+        category="Projekte",
+        heading_path="# Neu",
+        score=0.80,
+        retrieval_method="hybrid+rerank",
+        status="offen",
+        note_date="2026-12-15",
+        is_archived=False,
+    )
+    done = retrieval.RetrievalResult(
+        chunk_id="Notizen/done.md:0",
+        text="Erledigte Notiz",
+        filename="done.md",
+        path="Notizen/done.md",
+        category="Notizen",
+        heading_path="# Done",
+        score=0.80,
+        retrieval_method="hybrid+rerank",
+        status="erledigt",
+        note_date="2026-11-20",
+        is_archived=False,
+    )
+
+    weighted = retrieval.apply_freshness_weighting([archived, done, active])
+
+    assert [item.path for item in weighted] == [
+        "Projekte/neu.md",
+        "Notizen/done.md",
+        "Archiv/Projekte/alt.md",
+    ]
+    assert weighted[0].score == pytest.approx(0.80)
+    assert weighted[1].score == pytest.approx(0.80 * 0.85)
+    assert weighted[2].score == pytest.approx(0.90 * 0.65)

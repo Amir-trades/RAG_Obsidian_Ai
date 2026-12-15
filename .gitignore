@@ -12,3 +12,4 @@ chroma_db/
 exports/
 chats/
 sync_state.json
+gardener_state.json

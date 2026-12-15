@@ -25,6 +25,14 @@ from src.chat_storage import (
     save_chat,
 )
 from src.config import Config, ConfigError, load_config
+from src.backup import create_vault_backup
+from src.gardener import (
+    days_since_last_check,
+    execute_gardener_decision,
+    generate_gardener_questions,
+    record_gardener_check,
+    scan_vault_hygiene,
+)
 from src.ingest import reindex_single_file, sync_vault
 from src.tools import execute_note_save
 from src.ui_styles import apply_styles
@@ -82,6 +90,9 @@ def _initialize_state(config: Config | None) -> None:
     st.session_state.setdefault("allow_auto_inbox_write", True)
     st.session_state.setdefault("auto_synced", False)
     st.session_state.setdefault("sync_message", "")
+    st.session_state.setdefault("backup_message", "")
+    st.session_state.setdefault("gardener_questions", [])
+    st.session_state.setdefault("gardener_status", "")
 
 
 def _available_models(config: Config | None) -> list[str]:
@@ -261,6 +272,134 @@ def _render_chat_sidebar(config: Config | None) -> None:
                     st.toast("Vault-Sync abgeschlossen")
                 else:
                     st.warning(message)
+            if st.session_state.backup_message:
+                st.caption(st.session_state.backup_message)
+            if st.button("Vault jetzt sichern (Backup)", use_container_width=True):
+                if config is None:
+                    st.warning("Vault-Backup nicht verfügbar: .env-Konfiguration prüfen.")
+                else:
+                    with st.spinner("Vault-Backup wird erstellt…"):
+                        try:
+                            backup = create_vault_backup(config.obsidian_vault_path)
+                        except Exception as exc:
+                            st.session_state.backup_message = (
+                                f"Backup fehlgeschlagen ({type(exc).__name__})."
+                            )
+                            st.warning(st.session_state.backup_message)
+                        else:
+                            size_mb = backup.size_bytes / (1024 * 1024)
+                            st.session_state.backup_message = (
+                                f"Backup gespeichert: {backup.backup_path.name} "
+                                f"({backup.file_count} Dateien, {size_mb:.2f} MB)"
+                            )
+                            st.toast("Vault-Backup erstellt")
+
+        _render_gardener_panel(config)
+
+
+def _render_gardener_panel(config: Config | None) -> None:
+    days_ago = days_since_last_check()
+    label = "🧹 Brain-Gärtner"
+    if days_ago is None or days_ago >= 7:
+        label = "🧹 Brain-Gärtner · Check empfohlen"
+    with st.expander(label, expanded=bool(st.session_state.gardener_questions)):
+        if days_ago is None:
+            st.caption("Noch kein Aufräum-Check durchgeführt.")
+        elif days_ago == 0:
+            st.caption("Heute bereits geprüft.")
+        else:
+            st.caption(f"Zuletzt geprüft vor {days_ago} Tagen.")
+
+        if st.button("Brain jetzt prüfen", use_container_width=True):
+            if config is None:
+                st.warning("Vault-Konfiguration fehlt.")
+            else:
+                with st.spinner("Prüfe Vault auf Duplikate & alte Notizen…"):
+                    try:
+                        candidates = scan_vault_hygiene(config.obsidian_vault_path)
+                        record_gardener_check()
+                        questions = generate_gardener_questions(
+                            candidates,
+                            config.obsidian_vault_path,
+                            config=config,
+                            max_questions=5,
+                            mock=not bool(config.gemini_api_key),
+                        )
+                    except Exception as exc:
+                        st.session_state.gardener_status = (
+                            f"Prüfung fehlgeschlagen ({type(exc).__name__})."
+                        )
+                        st.warning(st.session_state.gardener_status)
+                    else:
+                        st.session_state.gardener_questions = questions
+                        if not questions:
+                            st.session_state.gardener_status = (
+                                "Alles sauber – aktuell keine Aufräum-Vorschläge."
+                            )
+                        else:
+                            st.session_state.gardener_status = (
+                                f"{len(candidates)} Auffälligkeiten gefunden · "
+                                f"{len(questions)} Fragen bereit."
+                            )
+                st.rerun()
+
+        if st.session_state.gardener_status:
+            st.caption(st.session_state.gardener_status)
+
+        questions = list(st.session_state.gardener_questions)
+        for question in questions:
+            st.markdown(f"**{Path(question.path).name}**")
+            st.write(question.question)
+            st.caption(f"{question.path} → {question.target_preview}")
+            archive_label = (
+                "📦 Duplikat archivieren"
+                if question.suggested_action == "archive_duplicate"
+                else "📦 Ins Archiv"
+            )
+            archive_col, keep_col = st.columns(2)
+            if archive_col.button(
+                archive_label,
+                key=f"gardener-archive-{question.id}",
+                use_container_width=True,
+            ):
+                if config is not None:
+                    try:
+                        result = execute_gardener_decision(
+                            question,
+                            question.suggested_action,
+                            config.obsidian_vault_path,
+                            confirmed=True,
+                            config=config,
+                            mock=not bool(config.gemini_api_key),
+                        )
+                    except Exception as exc:
+                        st.warning(f"Archivieren fehlgeschlagen ({type(exc).__name__}).")
+                    else:
+                        st.session_state.gardener_questions = [
+                            item for item in questions if item.id != question.id
+                        ]
+                        st.toast(result.message)
+                        st.rerun()
+            if keep_col.button(
+                "✓ Behalten",
+                key=f"gardener-keep-{question.id}",
+                use_container_width=True,
+            ):
+                if config is not None:
+                    result = execute_gardener_decision(
+                        question,
+                        "keep",
+                        config.obsidian_vault_path,
+                        confirmed=True,
+                        config=config,
+                        mock=not bool(config.gemini_api_key),
+                    )
+                    st.session_state.gardener_questions = [
+                        item for item in questions if item.id != question.id
+                    ]
+                    st.toast(result.message)
+                    st.rerun()
+            st.divider()
 
 
 def _safe_download_path(raw_path: str, config: Config | None) -> Path | None:
@@ -289,7 +428,8 @@ def _render_sources(message: dict[str, Any], index: int) -> None:
             path = source.get("path", "")
             heading = source.get("heading_path", "")
             score = source.get("score")
-            label = f"{filename} — {path}"
+            prefix = "📦 Archiv · " if source.get("is_archived") else ""
+            label = f"{prefix}{filename} — {path}"
             if heading:
                 label += f" · {heading}"
             if score is not None:

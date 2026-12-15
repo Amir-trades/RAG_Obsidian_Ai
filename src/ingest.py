@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from dataclasses import dataclass
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -24,6 +25,7 @@ SKIPPED_DIRECTORY_NAMES = {
     ".obsidian",
     ".trash",
     ".copilot",
+    "copilot",
     ".smart-env",
     ".opencode",
     "anhaenge",
@@ -38,6 +40,9 @@ class MarkdownMetadata:
     category: str
     filename: str
     last_modified: float
+    status: str = ""
+    note_date: str = ""
+    is_archived: bool = False
 
 
 @dataclass(frozen=True)
@@ -49,6 +54,87 @@ class MarkdownChunk:
     last_modified: float
     chunk_index: int
     heading_path: str = ""
+    status: str = ""
+    note_date: str = ""
+    is_archived: bool = False
+
+
+ARCHIVED_STATUSES = {"archiviert", "archived"}
+
+
+def _normalize_iso_date(raw_value: str) -> str:
+    cleaned = raw_value.strip().strip('"').strip("'")
+    iso_match = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", cleaned)
+    if iso_match:
+        return iso_match.group(1)
+    de_match = re.search(r"\b(\d{2})\.(\d{2})\.(\d{4})\b", cleaned)
+    if de_match:
+        return f"{de_match.group(3)}-{de_match.group(2)}-{de_match.group(1)}"
+    return ""
+
+
+def parse_frontmatter(markdown_text: str) -> dict[str, str]:
+    normalized = markdown_text.replace("\r\n", "\n").replace("\r", "\n")
+    if not normalized.startswith("---\n"):
+        return {"status": "", "note_date": ""}
+    lines = normalized.split("\n")
+    end_index: int | None = None
+    for index in range(1, len(lines)):
+        if lines[index].strip() == "---":
+            end_index = index
+            break
+    if end_index is None:
+        return {"status": "", "note_date": ""}
+
+    fields: dict[str, str] = {}
+    for line in lines[1:end_index]:
+        if not line or line.startswith((" ", "\t", "-")):
+            continue
+        if ":" not in line:
+            continue
+        key, raw_value = line.split(":", 1)
+        clean_key = key.strip().casefold()
+        clean_val = raw_value.strip().strip('"').strip("'")
+        if clean_key and clean_val:
+            fields[clean_key] = clean_val
+
+    status = fields.get("status", "").casefold()
+    note_date = ""
+    for date_key in ("erfasst", "datum", "date", "created", "updated"):
+        if date_key in fields:
+            parsed = _normalize_iso_date(fields[date_key])
+            if parsed:
+                note_date = parsed
+                break
+    fields["status"] = status
+    fields["note_date"] = note_date
+    return fields
+
+
+def _strip_frontmatter(markdown_text: str) -> str:
+    normalized = markdown_text.replace("\r\n", "\n").replace("\r", "\n")
+    if not normalized.startswith("---\n"):
+        return normalized
+    lines = normalized.split("\n")
+    for index in range(1, len(lines)):
+        if lines[index].strip() == "---":
+            return "\n".join(lines[index + 1 :])
+    return normalized
+
+
+def _format_contextual_text(relative_path: str, chunk: MarkdownChunk) -> str:
+    if chunk.is_archived:
+        stand = chunk.note_date or "unbekannt"
+        return (
+            f"[ARCHIV | Datei: {relative_path} | Stand: {stand} | "
+            f"Abschnitt: {chunk.heading_path}]\n\n{chunk.text}"
+        )
+    if chunk.status == "erledigt":
+        return (
+            f"[Datei: {relative_path} | Status: erledigt | "
+            f"Abschnitt: {chunk.heading_path}]\n\n{chunk.text}"
+        )
+    return f"[Datei: {relative_path} | Abschnitt: {chunk.heading_path}]\n\n{chunk.text}"
 
 
 @dataclass(frozen=True)
@@ -77,12 +163,30 @@ def extract_markdown_metadata(
     vault = Path(vault_path).expanduser()
     relative_path = Path(_relative_vault_path(path, vault))
     category = relative_path.parts[0] if len(relative_path.parts) > 1 else "root"
+    last_modified = os.path.getmtime(path)
+
+    status = ""
+    note_date = ""
+    try:
+        frontmatter = parse_frontmatter(path.read_text(encoding="utf-8", errors="replace")[:4000])
+        status = frontmatter.get("status", "")
+        note_date = frontmatter.get("note_date", "")
+    except OSError:
+        pass
+    if not note_date:
+        note_date = datetime.fromtimestamp(last_modified).strftime("%Y-%m-%d")
+    is_archived = category.casefold() == "archiv" or (
+        status in ARCHIVED_STATUSES and category.casefold() != "studium"
+    )
 
     return MarkdownMetadata(
         path=path,
         category=category,
         filename=path.name,
-        last_modified=os.path.getmtime(path),
+        last_modified=last_modified,
+        status=status,
+        note_date=note_date,
+        is_archived=is_archived,
     )
 
 
@@ -191,7 +295,7 @@ def chunk_markdown_file(
     path = Path(markdown_path).expanduser()
     vault = Path(vault_path).expanduser()
     metadata = extract_markdown_metadata(path, vault)
-    text = path.read_text(encoding="utf-8")
+    text = _strip_frontmatter(path.read_text(encoding="utf-8"))
 
     return [
         MarkdownChunk(
@@ -202,6 +306,9 @@ def chunk_markdown_file(
             last_modified=metadata.last_modified,
             chunk_index=index,
             heading_path=heading_path,
+            status=metadata.status,
+            note_date=metadata.note_date,
+            is_archived=metadata.is_archived,
         )
         for index, (text_chunk, heading_path) in enumerate(
             _chunk_markdown_text_with_headings(
@@ -281,6 +388,20 @@ def delete_markdown_chunks(collection: object, relative_path: str) -> None:
     collection.delete(where={"path": relative_path})  # type: ignore[attr-defined]
 
 
+def _indexed_chroma_paths(collection: Any | None) -> set[str] | None:
+    if collection is None or not hasattr(collection, "get"):
+        return None
+    payload = collection.get(include=["metadatas"])
+    if not isinstance(payload, dict):
+        return None
+    metadatas = payload.get("metadatas") or []
+    return {
+        str(meta["path"])
+        for meta in metadatas
+        if isinstance(meta, dict) and meta.get("path")
+    }
+
+
 def embed_texts(texts: list[str], api_key: str) -> list[list[float]]:
     if not texts:
         return []
@@ -339,10 +460,13 @@ def store_chunks(
     chunks: Iterable[MarkdownChunk],
     api_key: str,
     vault_path: str | Path,
+    replace_paths: Iterable[str] = (),
 ) -> int:
     vault = Path(vault_path).expanduser()
     chunk_list = list(chunks)
     if not chunk_list:
+        for relative_path in replace_paths:
+            delete_markdown_chunks(collection, relative_path)
         return 0
 
     contextual_texts = []
@@ -350,9 +474,7 @@ def store_chunks(
     for chunk in chunk_list:
         relative_path = _relative_vault_path(chunk.path, vault)
         relative_paths.append(relative_path)
-        contextual_texts.append(
-            f"[Datei: {relative_path} | Abschnitt: {chunk.heading_path}]\n\n{chunk.text}"
-        )
+        contextual_texts.append(_format_contextual_text(relative_path, chunk))
     vectors = embed_texts(contextual_texts, api_key)
     ids: list[str] = []
     documents: list[str] = []
@@ -374,9 +496,14 @@ def store_chunks(
                 "last_modified": chunk.last_modified,
                 "chunk_index": chunk.chunk_index,
                 "heading_path": chunk.heading_path,
+                "status": chunk.status,
+                "note_date": chunk.note_date,
+                "is_archived": chunk.is_archived,
             }
         )
 
+    for relative_path in replace_paths:
+        delete_markdown_chunks(collection, relative_path)
     collection.upsert(  # type: ignore[attr-defined]
         ids=ids,
         embeddings=vectors,
@@ -410,16 +537,16 @@ def _corpus_entries(
         entries.append(
             {
                 "id": f"{relative_path}:{chunk.chunk_index}",
-                "text": (
-                    f"[Datei: {relative_path} | Abschnitt: {chunk.heading_path}]\n\n"
-                    f"{chunk.text}"
-                ),
+                "text": _format_contextual_text(relative_path, chunk),
                 "path": relative_path,
                 "category": chunk.category,
                 "filename": chunk.filename,
                 "heading_path": chunk.heading_path,
                 "chunk_index": chunk.chunk_index,
                 "last_modified": chunk.last_modified,
+                "status": chunk.status,
+                "note_date": chunk.note_date,
+                "is_archived": chunk.is_archived,
             }
         )
     return entries
@@ -476,6 +603,7 @@ def sync_vault(
     vault_path: Path | None = None,
     api_key: str | None = None,
     mock: bool = False,
+    force_reindex: bool = False,
 ) -> SyncResult:
     if vault_path is None:
         from src.config import load_config
@@ -492,6 +620,8 @@ def sync_vault(
     metadata = extract_metadata_for_vault(files, vault)
     state = load_sync_state(SYNC_STATE_PATH)
     changed, deleted = detect_vault_changes(vault, metadata, state)
+    if force_reindex:
+        changed = list(metadata)
     all_current_paths = {_relative_vault_path(item.path, vault) for item in metadata}
     changed_paths = {_relative_vault_path(item.path, vault) for item in changed}
 
@@ -506,6 +636,22 @@ def sync_vault(
             collection = chromadb.PersistentClient(path=str(CHROMA_DIR)).get_or_create_collection(
                 "obsidian_markdown"
             )
+            chroma_paths = _indexed_chroma_paths(collection)
+            if chroma_paths is not None:
+                chroma_orphans = chroma_paths - all_current_paths
+                if chroma_orphans:
+                    deleted = sorted(set(deleted) | chroma_orphans)
+                for item in metadata:
+                    rel_path = _relative_vault_path(item.path, vault)
+                    if rel_path in changed_paths or rel_path in chroma_paths:
+                        continue
+                    try:
+                        has_chunks = bool(chunk_markdown_file(item.path, vault))
+                    except (OSError, UnicodeDecodeError, ValueError, RuntimeError):
+                        has_chunks = True
+                    if has_chunks:
+                        changed.append(item)
+                        changed_paths.add(rel_path)
             for relative_path in deleted:
                 delete_markdown_chunks(collection, relative_path)
         except Exception as exc:
@@ -551,15 +697,13 @@ def sync_vault(
 
         if not mock and collection is not None:
             try:
-                for rel_path in sorted(batch_paths):
-                    delete_markdown_chunks(collection, rel_path)
-                if batch_chunks:
-                    chunks_embedded += store_chunks(
-                        collection,
-                        batch_chunks,
-                        api_key or "",
-                        vault,
-                    )
+                chunks_embedded += store_chunks(
+                    collection,
+                    batch_chunks,
+                    api_key or "",
+                    vault,
+                    replace_paths=sorted(batch_paths),
+                )
             except Exception as exc:
                 short = str(exc).splitlines()[0][:140] if str(exc) else type(exc).__name__
                 sample_path = next(iter(sorted(batch_paths)), "batch")
@@ -607,6 +751,26 @@ def sync_vault(
     )
 
 
+def remove_single_file_from_index(
+    relative_path: str,
+    mock: bool = False,
+) -> None:
+    normalized = relative_path.replace("\\", "/").lstrip("/")
+    if not mock:
+        import chromadb
+
+        collection = chromadb.PersistentClient(path=str(CHROMA_DIR)).get_or_create_collection(
+            "obsidian_markdown"
+        )
+        delete_markdown_chunks(collection, normalized)
+
+    _update_bm25_corpus(set(), {normalized}, [])
+    state = load_sync_state(SYNC_STATE_PATH)
+    if normalized in state:
+        del state[normalized]
+        _atomic_write_json(SYNC_STATE_PATH, state)
+
+
 def reindex_single_file(
     file_path: Path,
     vault_path: Path,
@@ -630,8 +794,13 @@ def reindex_single_file(
         collection = chromadb.PersistentClient(path=str(CHROMA_DIR)).get_or_create_collection(
             "obsidian_markdown"
         )
-        delete_markdown_chunks(collection, relative_path)
-        chunk_count = store_chunks(collection, chunks, api_key or "", vault)
+        chunk_count = store_chunks(
+            collection,
+            chunks,
+            api_key or "",
+            vault,
+            replace_paths=[relative_path],
+        )
     else:
         chunk_count = len(chunks)
 
@@ -702,6 +871,11 @@ def main() -> int:
         action="store_true",
         help="Lokalen Scan ausführen, ohne Gemini- oder Embedding-API zu verwenden",
     )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Alle Notizen neu einbetten und Metadaten komplett aktualisieren",
+    )
     args = parser.parse_args()
 
     try:
@@ -745,7 +919,11 @@ def main() -> int:
         return 0
 
     try:
-        result = sync_vault(vault_path=vault_path, api_key=api_key)
+        result = sync_vault(
+            vault_path=vault_path,
+            api_key=api_key,
+            force_reindex=args.force,
+        )
     except Exception as exc:
         print(f"Ingestion fehlgeschlagen: {type(exc).__name__}: {exc}")
         return 1

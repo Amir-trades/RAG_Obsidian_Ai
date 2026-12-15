@@ -137,6 +137,9 @@ def test_system_instruction_includes_focus_memory_and_write_controls() -> None:
     )
 
     assert "System_Engineering, Studium, Projekte, Prompts" in instruction
+    assert "Notizen/Studium" in instruction
+    assert "[ARCHIV]" in instruction
+    assert "Archiv/Bewerbungen/" in instruction
     assert "Der User baut ein RAG-System" in instruction
     assert "Antworten auf Deutsch" in instruction
     assert "Inbox/Projekt.md" in instruction

@@ -19,6 +19,7 @@ FOCUS_FOLDERS = {
         "Studium",
         "Projekte",
         "Prompts",
+        "Notizen/Studium",
     ],
     "Interview- & Reflexions-Coach": ["Inbox", "Projekte"],
 }
@@ -55,6 +56,16 @@ def build_system_instruction(
         "Du bist Aqua, ein präziser Second-Brain-Assistent.",
         "Antworte standardmäßig auf Deutsch, ehrlich und klar. Erfinde keine "
         "Vault-Inhalte und kennzeichne Unsicherheit.",
+        "Archiv-Regel: Suchtreffer mit is_archived=True oder dem Präfix [ARCHIV] "
+        "sind standardmäßig historische oder abgehakte Notizen. Behandle sie bei "
+        "allgemeinen Fragen niemals als aktuellen Stand, sondern kennzeichne sie "
+        "klar als archiviert und bevorzuge aktuelle Notizen. Ausnahme "
+        "Archiv/Bewerbungen/: Dort parkt der Nutzer alle Bewerbungsakten "
+        "(abgeschlossen oder noch ohne Rückmeldung). Dränge sie im Alltag nicht "
+        "auf, aber wenn der Nutzer gezielt nach einer Firma/Stelle fragt oder "
+        "eine Interview-Einladung erwähnt, lies die passende Datei bei Bedarf "
+        "vollständig per read_vault_note aus und nutze sie als vollwertige "
+        "Arbeitsgrundlage.",
         f"Aktuelles Datum und Uhrzeit: {current_datetime}.",
         focus_instruction,
         "Vault-Schreibregeln: Nutze write_vault_note nur auf ausdrücklichen "

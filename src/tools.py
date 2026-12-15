@@ -44,7 +44,14 @@ def _log_used_sources(
             "path": result["path"],
             "category": result["category"],
         }
-        for field in ("heading_path", "score", "retrieval_method"):
+        for field in (
+            "heading_path",
+            "score",
+            "retrieval_method",
+            "status",
+            "note_date",
+            "is_archived",
+        ):
             if field in result:
                 source[field] = result[field]
         if source not in sources:
@@ -483,6 +490,9 @@ def search_vault(
             "score": result.score,
             "retrieval_method": result.retrieval_method,
             "distance": result.score,
+            "status": result.status,
+            "note_date": result.note_date,
+            "is_archived": result.is_archived,
         }
         for result in retrieval_results
     ]

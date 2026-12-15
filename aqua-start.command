@@ -2,6 +2,8 @@
 
 cd "$(dirname "$0")" || exit 1
 
+"./.venv/bin/python" -m src.backup --if-stale-hours 24 >/tmp/aqua-backup.log 2>&1 || true
+
 open_aqua_app() {
     if [[ -d "$HOME/Applications/Aqua.app" ]]; then
         open -a "$HOME/Applications/Aqua.app"
