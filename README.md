@@ -37,11 +37,15 @@ flowchart LR
   und aktuellen Nachrichten
 - Lokale PDF-Textextraktion mit `pypdf`; Gemini-OCR nur als Fallback für Scans
   und weiterhin für Bilder
-- Live-Token-Streaming für Antworten und auswählbare Flash-/Pro-Hauptmodelle
+- Live-Token-Streaming für Antworten sowie auswählbare Flash-/Pro-Hauptmodelle
+  direkt über das Modell-Popover am Chat-Input oder in der Sidebar
 - Dual-Model-Routing: `GEMINI_HELPER_MODEL` für Nebenaufgaben und
   `GEMINI_MODEL_OPTIONS` für die Modellauswahl
-- Abgesicherte, konfigurierbare n8n-Webhook-Integration für Google Kalender,
-  Google Tasks und Gmail-Entwürfe; optional geschützt mit `N8N_WEBHOOK_SECRET`
+- Abgesicherte, konfigurierbare n8n-Webhook-Integration für Google Kalender
+  (persönliche Termine & Uni-Stundenplan), Google Tasks und Gmail (Lesen sowie
+  Entwürfe); optional geschützt mit `N8N_WEBHOOK_SECRET`
+- Aktuelles lokales Datum und Uhrzeit im Systemkontext für zeitbezogene Anfragen
+  und Aktionen
 - Professionelle `.docx`-Exporte für Lebensläufe und Anschreiben sowie
   Markdown- und TXT-Export
 - Chat-Verwaltung mit Verlauf, Umbenennen, Löschen und nicht gespeicherten
@@ -93,9 +97,10 @@ Doppelklick gestartet oder in der App „Kurzbefehle“ als Aktionen hinterlegt
 werden. Beim Start wird die Seite unter `http://127.0.0.1:8501` automatisch
 geöffnet; beim Stoppen wird der Server auf Port 8501 beendet.
 
-## Mock-Tests
+## Tests & Mock-Checks
 
 ```bash
+.venv/bin/pytest
 .venv/bin/python src/ingest.py --mock
 .venv/bin/python -m src.exporter --mock
 .venv/bin/python -m src.tools --mock

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from datetime import datetime
 from typing import Any
 
 from google.genai import types
@@ -49,10 +50,12 @@ def build_system_instruction(
     if focus == "Interview- & Reflexions-Coach":
         focus_instruction += " Gib ehrliches Feedback und strukturiere Beispiele bei Bedarf nach STAR."
 
+    current_datetime = datetime.now().astimezone().strftime("%d.%m.%Y, %H:%M Uhr")
     instruction = [
         "Du bist Aqua, ein präziser Second-Brain-Assistent.",
         "Antworte standardmäßig auf Deutsch, ehrlich und klar. Erfinde keine "
         "Vault-Inhalte und kennzeichne Unsicherheit.",
+        f"Aktuelles Datum und Uhrzeit: {current_datetime}.",
         focus_instruction,
         "Vault-Schreibregeln: Nutze write_vault_note nur auf ausdrücklichen "
         "Schreib-/Speicherwunsch. Ohne expliziten Auftrag erstelle einen "

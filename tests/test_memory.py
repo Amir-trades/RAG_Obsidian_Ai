@@ -1,3 +1,4 @@
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -140,6 +141,7 @@ def test_system_instruction_includes_focus_memory_and_write_controls() -> None:
     assert "Antworten auf Deutsch" in instruction
     assert "Inbox/Projekt.md" in instruction
     assert "deaktiviert" in instruction
+    assert str(datetime.now().year) in instruction
 
 
 def test_attachment_summaries_are_bounded_and_cover_unreadable_files() -> None:

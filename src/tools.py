@@ -61,7 +61,7 @@ def execute_n8n_action(
     webhook_url: str | None = None,
     webhook_secret: str | None = None,
 ) -> str:
-    """Führt Aktionen in externen Google-Diensten (Google Kalender Termine erstellen/ändern/löschen, Google Tasks Aufgaben erstellen/ändern/abhaken, Gmail E-Mails lesen/senden) über das n8n-Exoskelett aus. Übergib die klare Anweisung auf Deutsch."""
+    """Führt Aktionen in externen Google-Diensten über das n8n-Exoskelett aus: Google Kalender (persönliche Termine abfragen/erstellen/ändern sowie Uni-Stundenplan abfragen), Google Tasks (Aufgaben auflisten/erstellen/bearbeiten/abhaken/löschen) und Gmail (E-Mails lesen sowie Entwürfe auflisten/erstellen/bearbeiten/löschen; kein direktes Senden). Übergib eine vollständige, eigenständige Anweisung auf Deutsch inkl. aller relevanten Details aus dem Gespräch (z. B. Datum, Uhrzeit, Empfänger, Betreff, konkreter Text oder gewünschte Änderung), da der Webhook ohne eigenen Chatverlauf arbeitet."""
     if webhook_url is None:
         from src.config import load_config
 
@@ -563,10 +563,16 @@ def _python_function_declarations() -> list[object]:
         types.FunctionDeclaration(
             name="execute_n8n_action",
             description=(
-                "Führt Aktionen in externen Google-Diensten (Google Kalender "
-                "Termine erstellen/ändern/löschen, Google Tasks Aufgaben "
-                "erstellen/ändern/abhaken, Gmail E-Mails lesen/senden) über das "
-                "n8n-Exoskelett aus. Übergib die klare Anweisung auf Deutsch."
+                "Führt Aktionen in externen Google-Diensten über das "
+                "n8n-Exoskelett aus: Google Kalender (persönliche Termine "
+                "abfragen/erstellen/ändern sowie Uni-Stundenplan abfragen), "
+                "Google Tasks (Aufgaben auflisten/erstellen/bearbeiten/abhaken/"
+                "löschen) und Gmail (E-Mails lesen sowie Entwürfe auflisten/"
+                "erstellen/bearbeiten/löschen; kein direktes Senden). Übergib "
+                "eine vollständige, eigenständige Anweisung auf Deutsch inkl. "
+                "aller relevanten Details aus dem Gespräch (z. B. Datum, "
+                "Uhrzeit, Empfänger, Betreff, konkreter Text oder gewünschte "
+                "Änderung), da der Webhook ohne eigenen Chatverlauf arbeitet."
             ),
             parameters={
                 "type": "object",
@@ -574,8 +580,13 @@ def _python_function_declarations() -> list[object]:
                     "instruction": {
                         "type": "string",
                         "description": (
-                            "Die konkrete Aktionsanweisung, z. B. 'Trage morgen "
-                            "um 14 Uhr ein Meeting mit Max in den Kalender ein.'"
+                            "Die vollständige, eigenständige Aktionsanweisung "
+                            "auf Deutsch inkl. aller konkreten Details (z. B. "
+                            "Datum, Uhrzeit, Empfänger, Betreff, Text oder "
+                            "Änderung), z. B. 'Trage morgen um 14 Uhr ein "
+                            "Meeting mit Max in den Kalender ein.' oder "
+                            "'Bearbeite meinen Gmail-Entwurf an max@example.com "
+                            "und ergänze folgenden Absatz: ...'"
                         ),
                     }
                 },

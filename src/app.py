@@ -77,9 +77,42 @@ def _initialize_state(config: Config | None) -> None:
     st.session_state.setdefault("focus", FOCUS_OPTIONS[0])
     model_default = config.gemini_model if config else FALLBACK_MODEL
     st.session_state.setdefault("model", model_default)
+    st.session_state.setdefault("sidebar_model", st.session_state.model)
+    st.session_state.setdefault("chat_model", st.session_state.model)
     st.session_state.setdefault("allow_auto_inbox_write", True)
     st.session_state.setdefault("auto_synced", False)
     st.session_state.setdefault("sync_message", "")
+
+
+def _available_models(config: Config | None) -> list[str]:
+    return list(
+        dict.fromkeys(
+            [
+                config.gemini_model if config else FALLBACK_MODEL,
+                *(
+                    config.model_options
+                    if config
+                    else ("gemini-2.5-flash", "gemini-2.5-pro")
+                ),
+                st.session_state.model,
+                st.session_state.sidebar_model,
+                st.session_state.chat_model,
+                FALLBACK_MODEL,
+            ]
+        )
+    )
+
+
+def _sync_sidebar_model() -> None:
+    model = st.session_state.sidebar_model
+    st.session_state.model = model
+    st.session_state.chat_model = model
+
+
+def _sync_chat_model() -> None:
+    model = st.session_state.chat_model
+    st.session_state.model = model
+    st.session_state.sidebar_model = model
 
 
 def _date_group(chat: dict[str, Any]) -> str:
@@ -195,24 +228,13 @@ def _render_chat_sidebar(config: Config | None) -> None:
                     else 0
                 ),
             )
-            model_options = list(
-                dict.fromkeys(
-                    [
-                        config.gemini_model if config else FALLBACK_MODEL,
-                        *(
-                            config.model_options
-                            if config
-                            else ("gemini-2.5-flash", "gemini-2.5-pro")
-                        ),
-                        st.session_state.model,
-                        FALLBACK_MODEL,
-                    ]
-                )
-            )
-            st.session_state.model = st.selectbox(
+            model_options = _available_models(config)
+            st.selectbox(
                 "Gemini-Modell",
                 model_options,
-                index=model_options.index(st.session_state.model),
+                index=model_options.index(st.session_state.sidebar_model),
+                key="sidebar_model",
+                on_change=_sync_sidebar_model,
             )
             st.session_state.allow_auto_inbox_write = st.toggle(
                 "Direktes Speichern in Inbox auf Befehl",
@@ -568,6 +590,20 @@ def main() -> None:
     _render_history(chat, config)
 
     queued_prompt = st.session_state.pop("queued_prompt", None)
+    with st.container(key="chat-model-bar"):
+        with st.popover(
+            f"✦ {st.session_state.model}",
+            help="Modell für die nächste Nachricht ändern",
+            key="chat-model-popover",
+        ):
+            model_options = _available_models(config)
+            st.selectbox(
+                "Gemini-Modell",
+                model_options,
+                index=model_options.index(st.session_state.chat_model),
+                key="chat_model",
+                on_change=_sync_chat_model,
+            )
     chat_input = st.chat_input(
         "Frage stellen, Datei anhängen oder Befehl eingeben…",
         accept_file=True,

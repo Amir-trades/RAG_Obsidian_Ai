@@ -246,10 +246,15 @@ def test_execute_n8n_action_returns_missing_url_message(
 
 def test_execute_n8n_action_has_model_guidance() -> None:
     description = (
-        "Führt Aktionen in externen Google-Diensten (Google Kalender Termine "
-        "erstellen/ändern/löschen, Google Tasks Aufgaben erstellen/ändern/abhaken, "
-        "Gmail E-Mails lesen/senden) über das n8n-Exoskelett aus. Übergib die "
-        "klare Anweisung auf Deutsch."
+        "Führt Aktionen in externen Google-Diensten über das n8n-Exoskelett aus: "
+        "Google Kalender (persönliche Termine abfragen/erstellen/ändern sowie "
+        "Uni-Stundenplan abfragen), Google Tasks (Aufgaben auflisten/erstellen/"
+        "bearbeiten/abhaken/löschen) und Gmail (E-Mails lesen sowie Entwürfe "
+        "auflisten/erstellen/bearbeiten/löschen; kein direktes Senden). Übergib "
+        "eine vollständige, eigenständige Anweisung auf Deutsch inkl. aller "
+        "relevanten Details aus dem Gespräch (z. B. Datum, Uhrzeit, Empfänger, "
+        "Betreff, konkreter Text oder gewünschte Änderung), da der Webhook "
+        "ohne eigenen Chatverlauf arbeitet."
     )
     declaration = next(
         item

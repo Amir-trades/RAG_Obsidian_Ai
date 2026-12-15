@@ -45,6 +45,26 @@ def apply_styles() -> None:
             text-align: center;
             padding: 2rem 1rem 1.2rem;
         }
+        .st-key-chat-model-bar {
+            display: flex;
+            justify-content: flex-end;
+            margin: 0 auto -.15rem;
+            max-width: 860px;
+            padding: 0 .25rem;
+        }
+        .st-key-chat-model-bar [data-testid="stPopover"] > button {
+            min-height: 2rem;
+            padding: .2rem .65rem;
+            border: 1px solid #303746;
+            border-radius: 999px;
+            background: #171A21;
+            color: #b7c0cf;
+            font-size: .82rem;
+        }
+        .st-key-chat-model-bar [data-testid="stPopover"] > button:hover {
+            border-color: #596579;
+            color: #eef2f8;
+        }
         div[data-testid="stButton"] button[kind="secondary"] {
             min-height: 3.2rem;
             border-radius: 14px;
