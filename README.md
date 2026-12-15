@@ -54,8 +54,8 @@ flowchart LR
 
 ## Screenshot
 
-![Second Brain UI](docs/screenshots/app.png)
-![Obsidian Second Brain Graph](docs/screenshots/Obsidian-Vault.png)
+<img width="1175" height="799" alt="app" src="https://github.com/user-attachments/assets/4fd3c481-cf6e-49ad-8500-8b6f9bb323fd" />
+
 <img width="1114" height="740" alt="Obsidian-Vault" src="https://github.com/user-attachments/assets/83a97b5c-1a83-4066-b899-9ccad7cdacd2" />
 ## Installation
 
