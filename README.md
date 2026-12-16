@@ -7,9 +7,10 @@ semantische Obsidian-Suche, Google-Suche und Human-in-the-Loop Write-Back.
 
 ```mermaid
 flowchart LR
-    U[User] --> UI[Streamlit UI]
-    UI --> A[Aqua Agent]
-    UI --> CS[Chat-Verwaltung]
+    U[User] --> UI[Aqua V4 Web Workspace React/TS]
+    UI -->|REST + SSE :8501| API[FastAPI src/api.py]
+    API --> A[Aqua Agent]
+    API --> CS[Chat-Verwaltung]
     CS --> JSON[Lokale JSON-Chats]
     A --> ROUTER[Modell-Routing]
     ROUTER --> MAIN[Flash oder Pro: Hauptchat]
@@ -86,16 +87,37 @@ N8N_WEBHOOK_SECRET=
 
 ## Start
 
+### Aqua V4 Workspace (Standard, Port 8501)
+
+Einmalig das Frontend bauen (Node 20+ / npm):
+
 ```bash
-streamlit run src/app.py
+cd frontend && npm install && npm run build && cd ..
+```
+
+Danach startet ein einzelner Python-Server (FastAPI serviert API + gebautes Frontend):
+
+```bash
+.venv/bin/uvicorn src.api:app --host 127.0.0.1 --port 8501
+```
+
+Für macOS können `aqua-start.command` und `aqua-stop.command` wie gewohnt als
+Doppelklick gestartet oder in der App „Kurzbefehle“ hinterlegt werden. Beim
+Start wird `Aqua.app` bzw. `http://127.0.0.1:8501` automatisch geöffnet; beim
+Stoppen wird der Server auf Port 8501 beendet.
+
+### Entwicklung mit Live-Reload (optional)
+
+Terminal 1 (Backend): `.venv/bin/uvicorn src.api:app --host 127.0.0.1 --port 8501 --reload`  
+Terminal 2 (Frontend): `cd frontend && npm run dev` (Proxy auf `http://127.0.0.1:5173`)
+
+### Bisherige Streamlit-Oberfläche (Fallback)
+
+```bash
+.venv/bin/streamlit run src/app.py
 ```
 
 Die Anwendung läuft ohne API-Key im lokalen Mock-Modus.
-
-Für macOS können `aqua-start.command` und `aqua-stop.command` als
-Doppelklick gestartet oder in der App „Kurzbefehle“ als Aktionen hinterlegt
-werden. Beim Start wird die Seite unter `http://127.0.0.1:8501` automatisch
-geöffnet; beim Stoppen wird der Server auf Port 8501 beendet.
 
 ## Tests & Mock-Checks
 

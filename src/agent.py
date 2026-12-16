@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 import io
 import logging
 import re
+import threading
 from typing import Any, Callable
 from uuid import uuid4
 
@@ -31,6 +32,8 @@ class TurnToolContext:
     download_files: list[dict[str, Any]] = field(default_factory=list)
     pending_saves: list[dict[str, Any]] = field(default_factory=list)
     saved_notes: list[dict[str, Any]] = field(default_factory=list)
+    n8n_actions: list[dict[str, Any]] = field(default_factory=list)
+    tool_steps: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -42,6 +45,9 @@ class AgentTurnResult:
     pending_saves: list[dict[str, Any]]
     saved_notes: list[dict[str, Any]]
     attachments_context: str
+    n8n_actions: list[dict[str, Any]] = field(default_factory=list)
+    tool_steps: list[str] = field(default_factory=list)
+    cancelled: bool = False
 
 
 def _explicit_write_request(prompt: str) -> bool:
@@ -190,9 +196,26 @@ def _response_parts(response: Any) -> tuple[Any | None, list[Any]]:
     return content, list(getattr(content, "parts", None) or [])
 
 
-def _status(callback: Callable[[str], None] | None, message: str) -> None:
+def _status(
+    callback: Callable[[str], None] | None,
+    message: str,
+    context: TurnToolContext | None = None,
+) -> None:
+    if context is not None and (not context.tool_steps or context.tool_steps[-1] != message):
+        context.tool_steps.append(message)
     if callback is not None:
         callback(message)
+
+
+def _classify_n8n_category(instruction: str) -> str:
+    lowered = instruction.casefold()
+    if any(word in lowered for word in ("kalender", "calendar", "termin", "stundenplan", "vorlesung", "slot")):
+        return "Kalender"
+    if any(word in lowered for word in ("task", "aufgabe", "todo", "to-do", "abhaken")):
+        return "Tasks"
+    if any(word in lowered for word in ("gmail", "mail", "e-mail", "email", "entwurf", "postfach")):
+        return "Gmail"
+    return "n8n"
 
 
 def _tool_status(name: str) -> str:
@@ -276,15 +299,37 @@ def _dispatch_tool(
             turn_context=context,
         )
     if name == "execute_n8n_action":
+        instruction = str(arguments.get("instruction", ""))
+        category = _classify_n8n_category(instruction)
         if mock:
-            return {"output": "Mock-n8n-Aktion: keine Live-Anfrage ausgeführt."}
-        return {
-            "output": tools.execute_n8n_action(
-                str(arguments.get("instruction", "")),
-                webhook_url=config.n8n_webhook_url,
-                webhook_secret=config.n8n_webhook_secret,
+            output = "Mock-n8n-Aktion: keine Live-Anfrage ausgeführt."
+            context.n8n_actions.append(
+                {
+                    "instruction": instruction[:240],
+                    "category": category,
+                    "status": "ok",
+                    "output_preview": output,
+                }
             )
-        }
+            return {"output": output}
+        output = tools.execute_n8n_action(
+            instruction,
+            webhook_url=config.n8n_webhook_url,
+            webhook_secret=config.n8n_webhook_secret,
+        )
+        is_error = (
+            output.startswith("Die n8n-Aktion konnte nicht ausgeführt werden")
+            or output.startswith("N8N_WEBHOOK_URL ist nicht")
+        )
+        context.n8n_actions.append(
+            {
+                "instruction": instruction[:240],
+                "category": category,
+                "status": "error" if is_error else "ok",
+                "output_preview": str(output).strip()[:240],
+            }
+        )
+        return {"output": output}
     if name == "create_downloadable_file":
         path = tools.create_downloadable_file(
             content=str(arguments.get("content", "")),
@@ -342,9 +387,12 @@ def _stream_final_text(
     contents: list[Any],
     config: Any,
     on_text_chunk: Callable[[str], None],
-) -> str:
+    cancel_event: threading.Event | None = None,
+) -> tuple[str, bool]:
     stream_method = getattr(client.models, "generate_content_stream", None)
     if not callable(stream_method):
+        if cancel_event is not None and cancel_event.is_set():
+            return "", True
         response = _call_model(client, model_name, contents, config)
         text = str(getattr(response, "text", None) or "").strip()
         if not text:
@@ -356,22 +404,33 @@ def _stream_final_text(
             ).strip()
         if text:
             on_text_chunk(text)
-        return text
+        return text, bool(cancel_event is not None and cancel_event.is_set())
 
     chunks: list[str] = []
+    cancelled = False
     try:
         for chunk in stream_method(
             model=model_name,
             contents=contents,
             config=config,
         ):
+            if cancel_event is not None and cancel_event.is_set():
+                cancelled = True
+                break
             text = getattr(chunk, "text", None)
             if isinstance(text, str) and text:
                 chunks.append(text)
                 on_text_chunk(text)
+                if cancel_event is not None and cancel_event.is_set():
+                    cancelled = True
+                    break
     except Exception as exc:
         raise _gemini_error(exc) from exc
-    return "".join(chunks).strip()
+    return "".join(chunks).strip(), cancelled
+
+
+def _is_cancelled(cancel_event: threading.Event | None) -> bool:
+    return cancel_event is not None and cancel_event.is_set()
 
 
 def run_agent_turn(
@@ -386,21 +445,44 @@ def run_agent_turn(
     mock: bool = False,
     client: Any | None = None,
     on_text_chunk: Callable[[str], None] | None = None,
+    cancel_event: threading.Event | None = None,
+    extra_attachment_context: str = "",
 ) -> AgentTurnResult:
     if not isinstance(prompt, str) or not prompt.strip():
         raise ValueError("prompt muss ein nicht-leerer String sein.")
     if mock and client is None:
+        context = TurnToolContext()
+        _status(on_status, "Aqua denkt nach…", context)
+        if _is_cancelled(cancel_event):
+            return AgentTurnResult(
+                reply_text="",
+                obsidian_sources=[],
+                web_sources=[],
+                download_files=[],
+                pending_saves=[],
+                saved_notes=[],
+                attachments_context="",
+                n8n_actions=[],
+                tool_steps=context.tool_steps,
+                cancelled=True,
+            )
+        mock_reply = (
+            f"[Mock-Modus] Fokus: {focus} | Modell: {model_name}\n\n"
+            f"Ich habe deine Anfrage erhalten: {prompt}"
+        )
+        if on_text_chunk is not None:
+            on_text_chunk(mock_reply)
         return AgentTurnResult(
-            reply_text=(
-                f"[Mock-Modus] Fokus: {focus} | Modell: {model_name}\n\n"
-                f"Ich habe deine Anfrage erhalten: {prompt}"
-            ),
+            reply_text=mock_reply,
             obsidian_sources=[],
             web_sources=[],
             download_files=[],
             pending_saves=[],
             saved_notes=[],
-            attachments_context="",
+            attachments_context=extra_attachment_context,
+            n8n_actions=[],
+            tool_steps=context.tool_steps,
+            cancelled=False,
         )
     if client is None:
         if not config.gemini_api_key:
@@ -413,11 +495,19 @@ def run_agent_turn(
         model_name=config.helper_model,
         mock=mock,
     )
+    if extra_attachment_context.strip():
+        upload_parts.append(
+            types.Part.from_text(
+                text=f"[Vorheriger Anhang-Kontext]\n{extra_attachment_context.strip()}"
+            )
+        )
     attachments_context = summarize_attachments_for_memory(
         uploads,
         extracted_texts,
         max_chars=8000,
     )
+    if not attachments_context and extra_attachment_context.strip():
+        attachments_context = extra_attachment_context.strip()[:8000]
     maybe_compress_memory(chat, config, client=client, mock=mock)
     contents = build_gemini_contents(
         chat,
@@ -443,10 +533,17 @@ def run_agent_turn(
     )
     context = TurnToolContext()
     final_text = ""
+    cancelled = False
     hit_iteration_limit = False
     for _iteration in range(MAX_TOOL_ITERATIONS):
-        _status(on_status, "Aqua denkt nach…")
+        if _is_cancelled(cancel_event):
+            cancelled = True
+            break
+        _status(on_status, "Aqua denkt nach…", context)
         response = _call_model(client, model_name, contents, agent_config)
+        if _is_cancelled(cancel_event):
+            cancelled = True
+            break
         model_content, response_parts = _response_parts(response)
         function_calls = [
             part.function_call
@@ -467,10 +564,13 @@ def run_agent_turn(
         if model_content is not None:
             contents.append(model_content)
         for function_call in function_calls:
+            if _is_cancelled(cancel_event):
+                cancelled = True
+                break
             name = str(getattr(function_call, "name", ""))
             raw_arguments = getattr(function_call, "args", {}) or {}
             arguments = dict(raw_arguments)
-            _status(on_status, _tool_status(name))
+            _status(on_status, _tool_status(name), context)
             try:
                 result = _dispatch_tool(
                     name,
@@ -498,11 +598,16 @@ def run_agent_turn(
                     ],
                 )
             )
+            if _is_cancelled(cancel_event):
+                cancelled = True
+                break
+        if cancelled:
+            break
     else:
         hit_iteration_limit = True
 
-    if not final_text:
-        _status(on_status, "Fasse Ergebnisse zusammen…")
+    if not cancelled and not final_text:
+        _status(on_status, "Fasse Ergebnisse zusammen…", context)
         synthesis_prompt = (
             "Du hast alle verfügbaren Suchschritte für diesen Zug ausgeschöpft. "
             "Fasse jetzt alle bisherigen Erkenntnisse aus den Tool-Ergebnissen "
@@ -527,14 +632,15 @@ def run_agent_turn(
             response = _call_model(client, model_name, retry_contents, retry_config)
             final_text = str(getattr(response, "text", None) or "").strip()
         else:
-            final_text = _stream_final_text(
+            final_text, cancelled = _stream_final_text(
                 client,
                 model_name,
                 retry_contents,
                 retry_config,
                 on_text_chunk,
+                cancel_event=cancel_event,
             )
-        if not final_text:
+        if not cancelled and not final_text:
             final_text = (
                 "Das Modell hat keine Textantwort erzeugt. Bitte frage erneut "
                 "oder wähle ein anderes Gemini-Modell."
@@ -548,4 +654,7 @@ def run_agent_turn(
         pending_saves=context.pending_saves,
         saved_notes=context.saved_notes,
         attachments_context=attachments_context,
+        n8n_actions=context.n8n_actions,
+        tool_steps=context.tool_steps,
+        cancelled=cancelled,
     )

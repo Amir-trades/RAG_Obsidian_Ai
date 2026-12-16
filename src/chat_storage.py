@@ -86,6 +86,9 @@ def _migrate_chat(data: dict[str, object]) -> dict[str, object]:
                 ("downloads", []),
                 ("saved_notes", []),
                 ("pending_saves", []),
+                ("n8n_actions", []),
+                ("tool_steps", []),
+                ("cancelled", False),
                 ("attachments_context", ""),
                 ("attachment_names", []),
             ):
@@ -178,6 +181,9 @@ def add_message(
     downloads: list[dict[str, object]] | None = None,
     saved_notes: list[dict[str, object]] | None = None,
     pending_saves: list[dict[str, object]] | None = None,
+    n8n_actions: list[dict[str, object]] | None = None,
+    tool_steps: list[str] | None = None,
+    cancelled: bool = False,
     attachments_context: str = "",
     attachment_names: list[str] | None = None,
 ) -> dict[str, object]:
@@ -197,6 +203,9 @@ def add_message(
         "downloads": list(downloads or []),
         "saved_notes": list(saved_notes or []),
         "pending_saves": list(pending_saves or []),
+        "n8n_actions": list(n8n_actions or []),
+        "tool_steps": list(tool_steps or []),
+        "cancelled": bool(cancelled),
         "attachments_context": attachments_context,
         "attachment_names": list(attachment_names or []),
     }
@@ -213,6 +222,27 @@ def add_message(
     chat["updated_at"] = _utc_now()
     if chat.get("title") == "Neuer Chat":
         chat["title"] = _chat_title(messages)
+    return chat
+
+
+def truncate_chat_messages(
+    chat: dict[str, object],
+    from_index: int,
+) -> dict[str, object]:
+    messages = chat.get("messages")
+    if not isinstance(messages, list):
+        raise ValueError("messages muss eine Liste sein.")
+    if not isinstance(from_index, int) or from_index < 0 or from_index > len(messages):
+        raise ValueError("Ungültiger Nachrichten-Index zum Kürzen.")
+    chat["messages"] = messages[:from_index]
+    memory = chat.get("memory")
+    if isinstance(memory, dict):
+        summarized_until = int(memory.get("summarized_until_index", 0) or 0)
+        if summarized_until > from_index:
+            memory["summary"] = ""
+            memory["pinned_facts"] = []
+            memory["summarized_until_index"] = 0
+    chat["updated_at"] = _utc_now()
     return chat
 
 

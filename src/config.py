@@ -40,12 +40,20 @@ def validate_vault_path(raw_path: str | None) -> Path:
         )
 
     vault_path = Path(raw_path).expanduser()
-    if not vault_path.exists():
+    try:
+        exists = vault_path.exists()
+        is_dir = vault_path.is_dir() if exists else False
+    except PermissionError as exc:
+        raise ConfigError(
+            f"Obsidian-Vault ist nicht lesbar: {vault_path}\n"
+            "Prüfe die macOS-Zugriffsrechte für diesen Ordner."
+        ) from exc
+    if not exists:
         raise ConfigError(
             f"Obsidian-Vault nicht gefunden: {vault_path}\n"
             "Prüfe, ob Google Drive Desktop gestartet und der Drive gemountet ist."
         )
-    if not vault_path.is_dir():
+    if not is_dir:
         raise ConfigError(
             f"OBSIDIAN_VAULT_PATH zeigt nicht auf einen Ordner: {vault_path}"
         )

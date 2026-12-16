@@ -129,3 +129,89 @@ def test_rename_rejects_temporary_chat(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="Temporäre"):
         chat_storage.rename_chat(chat["id"], "Titel", chats_dir)
+
+
+def test_migrate_and_add_message_include_v4_metadata(tmp_path: Path) -> None:
+    chats_dir = tmp_path / "chats"
+    chats_dir.mkdir()
+    legacy = {
+        "id": "v3-chat",
+        "title": "V3 Chat",
+        "messages": [{"role": "assistant", "content": "Alt"}],
+    }
+    (chats_dir / "v3-chat.json").write_text(json.dumps(legacy), encoding="utf-8")
+
+    loaded = chat_storage.load_chat("v3-chat", chats_dir)
+    assert loaded["messages"][0]["n8n_actions"] == []
+    assert loaded["messages"][0]["tool_steps"] == []
+    assert loaded["messages"][0]["cancelled"] is False
+
+    chat = chat_storage.create_chat()
+    n8n_action = {
+        "instruction": "Prüfe meinen Kalender",
+        "category": "Kalender",
+        "status": "ok",
+        "output_preview": "2 freie Slots",
+    }
+    chat_storage.add_message(
+        chat,
+        "assistant",
+        "Fertig",
+        n8n_actions=[n8n_action],
+        tool_steps=["Durchsuche Obsidian-Vault (Hybrid + Rerank)…"],
+        cancelled=True,
+    )
+    msg = chat["messages"][0]
+    assert msg["n8n_actions"] == [n8n_action]
+    assert msg["tool_steps"] == ["Durchsuche Obsidian-Vault (Hybrid + Rerank)…"]
+    assert msg["cancelled"] is True
+
+
+def test_truncate_chat_messages_resets_stale_memory_past_summary_boundary() -> None:
+    chat = chat_storage.create_chat()
+    for i in range(4):
+        chat_storage.add_message(
+            chat,
+            "user" if i % 2 == 0 else "assistant",
+            f"msg-{i}",
+        )
+    chat["memory"] = {
+        "summary": "Alte Zusammenfassung",
+        "pinned_facts": ["Fakt A"],
+        "summarized_until_index": 3,
+        "active_artifacts": [{"filename": "a.docx"}],
+    }
+
+    chat_storage.truncate_chat_messages(chat, from_index=2)
+
+    assert len(chat["messages"]) == 2
+    assert chat["memory"]["summary"] == ""
+    assert chat["memory"]["pinned_facts"] == []
+    assert chat["memory"]["summarized_until_index"] == 0
+
+
+def test_truncate_chat_messages_keeps_memory_when_above_boundary() -> None:
+    chat = chat_storage.create_chat()
+    for i in range(4):
+        chat_storage.add_message(
+            chat,
+            "user" if i % 2 == 0 else "assistant",
+            f"msg-{i}",
+        )
+    chat["memory"] = {
+        "summary": "Gültige Zusammenfassung",
+        "pinned_facts": ["Fakt B"],
+        "summarized_until_index": 2,
+        "active_artifacts": [],
+    }
+
+    chat_storage.truncate_chat_messages(chat, from_index=2)
+
+    assert len(chat["messages"]) == 2
+    assert chat["memory"]["summary"] == "Gültige Zusammenfassung"
+    assert chat["memory"]["pinned_facts"] == ["Fakt B"]
+    assert chat["memory"]["summarized_until_index"] == 2
+    with pytest.raises(ValueError):
+        chat_storage.truncate_chat_messages(chat, from_index=-1)
+    with pytest.raises(ValueError):
+        chat_storage.truncate_chat_messages(chat, from_index=99)

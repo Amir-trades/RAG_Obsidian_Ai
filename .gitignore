@@ -13,3 +13,6 @@ exports/
 chats/
 sync_state.json
 gardener_state.json
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
