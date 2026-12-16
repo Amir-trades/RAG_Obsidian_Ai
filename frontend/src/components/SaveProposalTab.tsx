@@ -1,8 +1,11 @@
 import { Check, Eye, FileCheck, Pencil, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
+import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
 import type { SaveProposal } from '../types/aqua';
+import { normalizeLatexDelimiters } from '../utils/markdownMath';
 
 interface SaveProposalTabProps {
   proposals: Array<{ messageIndex: number; proposal: SaveProposal }>;
@@ -181,7 +184,12 @@ function ProposalEditorCard({
               border: '1px solid var(--border-default)',
             }}
           >
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown>
+            <ReactMarkdown
+              remarkPlugins={[remarkGfm, remarkMath]}
+              rehypePlugins={[[rehypeKatex, { strict: false }]]}
+            >
+              {normalizeLatexDelimiters(content)}
+            </ReactMarkdown>
           </div>
         ) : (
           <textarea

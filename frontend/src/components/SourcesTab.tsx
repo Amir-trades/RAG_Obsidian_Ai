@@ -1,9 +1,12 @@
 import { Archive, ExternalLink, FileText, Globe, Loader2, Zap } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
+import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
 import { buildObsidianUri, readVaultNote } from '../api/client';
 import type { ChatMessage, VaultNotePreview } from '../types/aqua';
+import { normalizeLatexDelimiters } from '../utils/markdownMath';
 
 interface SourcesTabProps {
   message: ChatMessage | null;
@@ -178,7 +181,12 @@ export function SourcesTab({
             </p>
           ) : notePreview ? (
             <div className="aqua-prose max-h-[300px] overflow-y-auto pr-1 text-[12.5px]">
-              <ReactMarkdown remarkPlugins={[remarkGfm]}>{notePreview.content}</ReactMarkdown>
+              <ReactMarkdown
+                remarkPlugins={[remarkGfm, remarkMath]}
+                rehypePlugins={[[rehypeKatex, { strict: false }]]}
+              >
+                {normalizeLatexDelimiters(notePreview.content)}
+              </ReactMarkdown>
               {notePreview.truncated && (
                 <p className="mt-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
                   Gekürzt angezeigt ({notePreview.total_chars.toLocaleString('de-DE')} Zeichen gesamt).

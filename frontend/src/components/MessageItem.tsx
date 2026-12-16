@@ -15,9 +15,12 @@ import {
 import { isValidElement, useState, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
+import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
 import { exportDownloadUrl } from '../api/client';
 import type { ChatMessage } from '../types/aqua';
+import { normalizeLatexDelimiters } from '../utils/markdownMath';
 
 interface MessageItemProps {
   message: ChatMessage;
@@ -353,8 +356,8 @@ export function MessageItem({
       {message.content && (
         <div className="aqua-prose">
           <ReactMarkdown
-            remarkPlugins={[remarkGfm]}
-            rehypePlugins={[rehypeHighlight]}
+            remarkPlugins={[remarkGfm, remarkMath]}
+            rehypePlugins={[[rehypeKatex, { strict: false }], rehypeHighlight]}
             components={{
               pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
               a: ({ href, children }) => (
@@ -364,7 +367,7 @@ export function MessageItem({
               ),
             }}
           >
-            {message.content}
+            {normalizeLatexDelimiters(message.content)}
           </ReactMarkdown>
         </div>
       )}

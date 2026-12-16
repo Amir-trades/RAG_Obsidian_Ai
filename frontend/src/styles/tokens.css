@@ -209,6 +209,24 @@ body,
   margin: 1.1em 0;
 }
 
+/* KaTeX Math Rendering (True OLED & Light Mode) */
+.aqua-prose .katex {
+  font-size: 1.04em;
+  color: var(--text-primary);
+}
+.aqua-prose .katex-display {
+  margin: 0.9em 0;
+  padding: 0.75rem 1rem;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+.aqua-prose .katex-display > .katex {
+  font-size: 1.12em;
+}
+
 /* Highlight.js token colors tuned for True OLED & Light */
 .hljs {
   background: transparent;
