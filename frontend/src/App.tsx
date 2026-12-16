@@ -1,5 +1,5 @@
 import { X } from 'lucide-react';
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { ChatStage } from './components/ChatStage';
 import { Composer } from './components/Composer';
 import { GardenerView } from './components/GardenerView';
@@ -28,39 +28,57 @@ export function App() {
 
   const allowedTypes = ws.bootstrap?.upload_types || DEFAULT_UPLOAD_TYPES;
 
-  const handleAddFiles = (incoming: File[]) => {
-    const valid = incoming.filter((file) => {
-      const ext = '.' + (file.name.split('.').pop() || '').toLowerCase();
-      return allowedTypes.includes(ext);
-    });
-    if (valid.length > 0) {
-      setAttachedFiles((prev) => [...prev, ...valid]);
-    }
-  };
+  const handleAddFiles = useCallback(
+    (incoming: File[]) => {
+      const valid = incoming.filter((file) => {
+        const ext = '.' + (file.name.split('.').pop() || '').toLowerCase();
+        return allowedTypes.includes(ext);
+      });
+      if (valid.length > 0) {
+        setAttachedFiles((prev) => [...prev, ...valid]);
+      }
+    },
+    [allowedTypes],
+  );
 
-  const handleRemoveFile = (index: number) => {
+  const handleRemoveFile = useCallback((index: number) => {
     setAttachedFiles((prev) => prev.filter((_, i) => i !== index));
-  };
+  }, []);
 
-  const handleSend = () => {
-    const prompt = ws.composerDraft;
-    const filesToSend = attachedFiles;
-    ws.setComposerDraft('');
-    setAttachedFiles([]);
-    void ws.handleSendMessage(prompt, filesToSend);
-  };
+  const handleSend = useCallback(
+    (prompt: string) => {
+      const filesToSend = attachedFiles;
+      setAttachedFiles([]);
+      void ws.handleSendMessage(prompt, filesToSend);
+    },
+    [attachedFiles, ws.handleSendMessage],
+  );
 
-  const handleQuickPrompt = (prompt: string, autoSend = false) => {
-    if (autoSend) {
-      void ws.handleSendMessage(prompt, []);
-    } else {
-      ws.setComposerDraft(prompt);
-    }
-  };
+  const handleQuickPrompt = useCallback(
+    (prompt: string, autoSend = false) => {
+      if (autoSend) {
+        void ws.handleSendMessage(prompt, []);
+      } else {
+        ws.injectComposerDraft(prompt);
+      }
+    },
+    [ws.handleSendMessage, ws.injectComposerDraft],
+  );
 
-  const handleCopyText = (text: string) => {
+  const handleCopyText = useCallback((text: string) => {
     void navigator.clipboard.writeText(text);
-  };
+  }, []);
+
+  const handleOpenSaveTab = useCallback(() => {
+    ws.openInspectorOnTab('save');
+  }, [ws.openInspectorOnTab]);
+
+  const handleOpenSavedNote = useCallback(
+    (path: string) => {
+      ws.openNotePreviewInInspector(path);
+    },
+    [ws.openNotePreviewInInspector],
+  );
 
   return (
     <div
@@ -141,14 +159,13 @@ export function App() {
               onEditUserMessage={ws.handleEditUserMessage}
               onRegenerateLast={ws.handleRegenerateLast}
               onOpenSources={ws.openSourcesForMessage}
-              onOpenSaveTab={() => ws.openInspectorOnTab('save')}
-              onOpenSavedNote={(path) => ws.openNotePreviewInInspector(path)}
+              onOpenSaveTab={handleOpenSaveTab}
+              onOpenSavedNote={handleOpenSavedNote}
               onDropFiles={handleAddFiles}
             />
 
             <Composer
-              draft={ws.composerDraft}
-              onDraftChange={ws.setComposerDraft}
+              externalDraft={ws.draftInjection}
               files={attachedFiles}
               onAddFiles={handleAddFiles}
               onRemoveFile={handleRemoveFile}

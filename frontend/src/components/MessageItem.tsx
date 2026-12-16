@@ -12,7 +12,7 @@ import {
   Sparkles,
   Square,
 } from 'lucide-react';
-import { isValidElement, useState, type ReactNode } from 'react';
+import { isValidElement, memo, useMemo, useState, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
 import rehypeKatex from 'rehype-katex';
@@ -100,7 +100,21 @@ function CodeBlock({ children }: { children?: ReactNode }) {
   );
 }
 
-export function MessageItem({
+const MARKDOWN_REMARK_PLUGINS = [remarkGfm, remarkMath];
+const MARKDOWN_REHYPE_PLUGINS: Parameters<typeof ReactMarkdown>[0]['rehypePlugins'] = [
+  [rehypeKatex, { strict: false }],
+  rehypeHighlight,
+];
+const MARKDOWN_COMPONENTS: Parameters<typeof ReactMarkdown>[0]['components'] = {
+  pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
+  a: ({ href, children }) => (
+    <a href={href} target="_blank" rel="noopener noreferrer">
+      {children}
+    </a>
+  ),
+};
+
+export const MessageItem = memo(function MessageItem({
   message,
   messageIndex,
   isLastAssistant,
@@ -118,6 +132,21 @@ export function MessageItem({
   const [editing, setEditing] = useState(false);
   const [editText, setEditText] = useState(message.content);
   const [stepsExpanded, setStepsExpanded] = useState(isStreamingLive);
+
+  const renderedMarkdown = useMemo(() => {
+    if (message.role !== 'assistant' || !message.content) return null;
+    return (
+      <div className="aqua-prose">
+        <ReactMarkdown
+          remarkPlugins={MARKDOWN_REMARK_PLUGINS}
+          rehypePlugins={MARKDOWN_REHYPE_PLUGINS}
+          components={MARKDOWN_COMPONENTS}
+        >
+          {normalizeLatexDelimiters(message.content)}
+        </ReactMarkdown>
+      </div>
+    );
+  }, [message.role, message.content]);
 
   const handleCopy = () => {
     onCopyText(message.content);
@@ -353,24 +382,7 @@ export function MessageItem({
       )}
 
       {/* Markdown Body */}
-      {message.content && (
-        <div className="aqua-prose">
-          <ReactMarkdown
-            remarkPlugins={[remarkGfm, remarkMath]}
-            rehypePlugins={[[rehypeKatex, { strict: false }], rehypeHighlight]}
-            components={{
-              pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
-              a: ({ href, children }) => (
-                <a href={href} target="_blank" rel="noopener noreferrer">
-                  {children}
-                </a>
-              ),
-            }}
-          >
-            {normalizeLatexDelimiters(message.content)}
-          </ReactMarkdown>
-        </div>
-      )}
+      {renderedMarkdown}
 
       {/* Direct Saved Notes Badges */}
       {message.saved_notes.length > 0 && (
@@ -583,4 +595,4 @@ export function MessageItem({
       )}
     </div>
   );
-}
+});

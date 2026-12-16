@@ -17,8 +17,7 @@ import {
 } from 'react';
 
 interface ComposerProps {
-  draft: string;
-  onDraftChange: (value: string) => void;
+  externalDraft: { id: number; text: string } | null;
   files: File[];
   onAddFiles: (files: File[]) => void;
   onRemoveFile: (index: number) => void;
@@ -33,7 +32,7 @@ interface ComposerProps {
   onToggleAutoInboxWrite: (value: boolean) => void;
   isStreaming: boolean;
   isStopping: boolean;
-  onSend: () => void;
+  onSend: (prompt: string) => void;
   onStop: () => void;
 }
 
@@ -44,8 +43,7 @@ function shortFocusLabel(focus: string): string {
 }
 
 export function Composer({
-  draft,
-  onDraftChange,
+  externalDraft,
   files,
   onAddFiles,
   onRemoveFile,
@@ -63,10 +61,20 @@ export function Composer({
   onSend,
   onStop,
 }: ComposerProps) {
+  const [draft, setDraft] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const menuContainerRef = useRef<HTMLDivElement>(null);
   const [openMenu, setOpenMenu] = useState<'model' | 'focus' | null>(null);
+
+  useEffect(() => {
+    if (!externalDraft) return;
+    setDraft(externalDraft.text);
+    const el = textareaRef.current;
+    if (el) {
+      el.focus();
+    }
+  }, [externalDraft]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -88,12 +96,17 @@ export function Composer({
     return () => document.removeEventListener('mousedown', closeOnOutside);
   }, []);
 
+  const submitCurrent = () => {
+    if (isStreaming || (!draft.trim() && files.length === 0)) return;
+    const textToSend = draft;
+    setDraft('');
+    onSend(textToSend);
+  };
+
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === 'Enter' && !event.shiftKey) {
+    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
-      if (!isStreaming && (draft.trim() || files.length > 0)) {
-        onSend();
-      }
+      submitCurrent();
     }
   };
 
@@ -173,7 +186,7 @@ export function Composer({
           ref={textareaRef}
           rows={1}
           value={draft}
-          onChange={(e) => onDraftChange(e.target.value)}
+          onChange={(e) => setDraft(e.target.value)}
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}
           placeholder="Frage stellen, Datei ablegen oder Screenshot mit ⌘V einfügen…"
@@ -341,7 +354,7 @@ export function Composer({
               <button
                 type="button"
                 disabled={!canSend}
-                onClick={onSend}
+                onClick={submitCurrent}
                 title="Nachricht senden (Enter)"
                 className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-[10px] transition-all disabled:cursor-not-allowed disabled:opacity-35"
                 style={{

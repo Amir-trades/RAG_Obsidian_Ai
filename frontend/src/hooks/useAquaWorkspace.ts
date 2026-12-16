@@ -97,7 +97,11 @@ export function useAquaWorkspace() {
   const [model, setModel] = useState('gemini-2.5-flash');
   const [focus, setFocus] = useState('Allrounder');
   const [allowAutoInboxWrite, setAllowAutoInboxWrite] = useState(true);
-  const [composerDraft, setComposerDraft] = useState('');
+  const [draftInjection, setDraftInjection] = useState<{ id: number; text: string } | null>(null);
+
+  const injectComposerDraft = useCallback((text: string) => {
+    setDraftInjection((prev) => ({ id: (prev?.id ?? 0) + 1, text }));
+  }, []);
 
   const [syncState, setSyncState] = useState<VaultSyncState>({
     status: 'idle',
@@ -470,7 +474,7 @@ export function useAquaWorkspace() {
           );
         } else {
           if (options.restoreDraftOnCancelOrError) {
-            setComposerDraft(options.restoreDraftOnCancelOrError);
+            injectComposerDraft(options.restoreDraftOnCancelOrError);
           }
           pushToast(options.cancelToastText || 'Generierung abgebrochen.', 'info');
         }
@@ -480,13 +484,13 @@ export function useAquaWorkspace() {
         clearStopTimer();
         if (!guard.ownsChat(activeChatIdRef.current)) return;
         if (options.restoreDraftOnCancelOrError) {
-          setComposerDraft(options.restoreDraftOnCancelOrError);
+          injectComposerDraft(options.restoreDraftOnCancelOrError);
         }
         setStreaming(EMPTY_STREAMING);
         pushToast(message, 'error');
       },
     }),
-    [clearStopTimer, pushToast, refreshChats, refreshExports],
+    [clearStopTimer, injectComposerDraft, pushToast, refreshChats, refreshExports],
   );
 
   const handleSendMessage = useCallback(
@@ -551,7 +555,7 @@ export function useAquaWorkspace() {
           !(err instanceof DOMException && err.name === 'AbortError') &&
           guard.ownsChat(activeChatIdRef.current)
         ) {
-          setComposerDraft(displayPrompt);
+          injectComposerDraft(displayPrompt);
           pushToast(
             err instanceof Error ? err.message : 'Verbindungsfehler beim Streaming.',
             'error',
@@ -572,6 +576,7 @@ export function useAquaWorkspace() {
       chatExistsOnServer,
       clearStopTimer,
       focus,
+      injectComposerDraft,
       model,
       pushToast,
       streaming.active,
@@ -713,7 +718,7 @@ export function useAquaWorkspace() {
           !(err instanceof DOMException && err.name === 'AbortError') &&
           guard.ownsChat(activeChatIdRef.current)
         ) {
-          setComposerDraft(clean);
+          injectComposerDraft(clean);
           pushToast(err instanceof Error ? err.message : 'Fehler beim Senden.', 'error');
         }
         if (guard.ownsChat(activeChatIdRef.current)) {
@@ -730,6 +735,7 @@ export function useAquaWorkspace() {
       buildStreamHandlers,
       clearStopTimer,
       focus,
+      injectComposerDraft,
       model,
       pushToast,
       streaming.active,
@@ -908,8 +914,8 @@ export function useAquaWorkspace() {
     setFocus,
     allowAutoInboxWrite,
     setAllowAutoInboxWrite,
-    composerDraft,
-    setComposerDraft,
+    draftInjection,
+    injectComposerDraft,
     syncState,
     backupLoading,
     backupMessage,
