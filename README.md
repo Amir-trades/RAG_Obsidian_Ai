@@ -54,7 +54,8 @@ flowchart LR
 
 ## Screenshot
 
-<img width="1175" height="799" alt="app" src="https://github.com/user-attachments/assets/4fd3c481-cf6e-49ad-8500-8b6f9bb323fd" />
+<img width="1347" height="799" alt="Bildschirmfoto 2026-12-16 um 14 54 17" src="https://github.com/user-attachments/assets/af6d4f18-039d-46d7-8e92-ed4c42206289" />
+
 
 <img width="1114" height="740" alt="Obsidian-Vault" src="https://github.com/user-attachments/assets/83a97b5c-1a83-4066-b899-9ccad7cdacd2" />
 ## Installation
