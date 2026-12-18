@@ -298,6 +298,7 @@ def test_seven_tools_are_exposed_to_the_model() -> None:
         "read_vault_note",
         "list_vault_folders",
         "write_vault_note",
+        "archive_vault_note",
         "web_search",
         "execute_n8n_action",
         "create_downloadable_file",
@@ -308,3 +309,53 @@ def test_seven_tools_are_exposed_to_the_model() -> None:
     assert "execute_note_save" not in {
         declaration.name for declaration in declarations
     }
+
+
+def test_archive_vault_note_proposes_protects_reference_folders_and_requires_confirmation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    vault = tmp_path / "vault"
+    (vault / "Notizen" / "Studium").mkdir(parents=True)
+    (vault / "Studium").mkdir(parents=True)
+    old_note = vault / "Notizen" / "Studium" / "Lernstand alt.md"
+    old_note.write_text("# Alter Lernstand\n\nÜberholt.", encoding="utf-8")
+    ref_note = vault / "Studium" / "Mathe 1.md"
+    ref_note.write_text("# Mathe 1\n\nReferenz.", encoding="utf-8")
+
+    corpus = tmp_path / "bm25_corpus.json"
+    state = tmp_path / "sync_state.json"
+    monkeypatch.setattr(ingest, "BM25_CORPUS_PATH", corpus)
+    monkeypatch.setattr(ingest, "SYNC_STATE_PATH", state)
+    ingest.sync_vault(vault_path=vault, mock=True)
+
+    # Protected reference folder must be rejected
+    with pytest.raises(ValueError, match="Referenzordner"):
+        tools.propose_archive_note("Studium/Mathe 1.md", vault_path=vault)
+
+    # Valid note creates pending_confirmation proposal without moving file
+    result = tools.propose_archive_note(
+        "Notizen/Studium/Lernstand alt.md",
+        reason="Durch neuen Lernstand ersetzt.",
+        vault_path=vault,
+    )
+    assert result["status"] == "pending_confirmation"
+    proposal = result["proposal"]
+    assert proposal["relative_path"] == "Notizen/Studium/Lernstand alt.md"
+    assert proposal["target_preview"] == "Archiv/Notizen/Studium/Lernstand alt.md"
+    assert old_note.is_file()
+
+    # Execution without confirmation must fail
+    with pytest.raises(PermissionError):
+        tools.execute_archive_note(proposal, confirmed=False, vault_path=vault, mock=True)
+
+    # Confirmed execution moves file to Archiv and updates index
+    executed = tools.execute_archive_note(
+        proposal,
+        confirmed=True,
+        vault_path=vault,
+        mock=True,
+    )
+    assert executed["target_path"] == "Archiv/Notizen/Studium/Lernstand alt.md"
+    assert not old_note.exists()
+    assert (vault / "Archiv" / "Notizen" / "Studium" / "Lernstand alt.md").is_file()

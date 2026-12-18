@@ -19,16 +19,19 @@ if lsof -nP -iTCP:8501 -sTCP:LISTEN >/dev/null 2>&1; then
     exit 0
 fi
 
-nohup "./.venv/bin/streamlit" run src/app.py \
-    --server.headless true \
-    --server.address 127.0.0.1 \
-    --server.port 8501 \
+if [[ ! -f "frontend/dist/index.html" ]] && command -v npm >/dev/null 2>&1; then
+    npm --prefix frontend run build >/tmp/aqua-frontend-build.log 2>&1 || true
+fi
+
+nohup "./.venv/bin/uvicorn" src.api:app \
+    --host 127.0.0.1 \
+    --port 8501 \
     >/tmp/aqua.log 2>&1 &
 
 echo "$!" >/tmp/aqua.pid
 
 for _ in {1..30}; do
-    if curl -fsS "http://127.0.0.1:8501/" >/dev/null 2>&1; then
+    if curl -fsS "http://127.0.0.1:8501/api/health" >/dev/null 2>&1; then
         open_aqua_app
         exit 0
     fi

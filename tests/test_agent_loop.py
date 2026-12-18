@@ -466,3 +466,177 @@ def test_agent_falls_back_when_streaming_is_unavailable(tmp_path: Path) -> None:
 
     assert chunks == ["Fallback-Antwort."]
     assert result.reply_text == "Fallback-Antwort."
+
+
+def test_agent_records_n8n_actions_and_tool_steps(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        tools,
+        "execute_n8n_action",
+        lambda instruction, **_kwargs: "Donnerstag 15-17 Uhr frei",
+    )
+
+    class N8nModels:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def generate_content(
+            self,
+            *,
+            model: str,
+            contents: list[object],
+            config: object,
+        ) -> object:
+            self.calls += 1
+            if self.calls == 1:
+                return _function_call(
+                    "execute_n8n_action",
+                    {"instruction": "Prüfe meinen Google Kalender diese Woche."},
+                )
+            return SimpleNamespace(text="Du hast Donnerstag Zeit.", candidates=[])
+
+    config = Config(
+        gemini_api_key="test-key",
+        gemini_model="gemini-2.5-flash",
+        obsidian_vault_path=tmp_path,
+        default_save_folder="Inbox",
+        n8n_webhook_url="https://n8n.example.test/webhook",
+    )
+
+    result = run_agent_turn(
+        prompt="Wann habe ich Zeit?",
+        chat={"messages": [], "memory": {"summarized_until_index": 0}},
+        focus="Allrounder",
+        model_name="gemini-2.5-flash",
+        uploads=[],
+        config=config,
+        client=SimpleNamespace(models=N8nModels()),
+    )
+
+    assert len(result.n8n_actions) == 1
+    assert result.n8n_actions[0]["category"] == "Kalender"
+    assert result.n8n_actions[0]["status"] == "ok"
+    assert "Donnerstag 15-17 Uhr frei" in result.n8n_actions[0]["output_preview"]
+    assert "Führe Google-/n8n-Aktion aus…" in result.tool_steps
+    assert result.cancelled is False
+
+
+def test_agent_cancel_event_stops_streaming_and_preserves_partial_text_and_tools(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    import threading
+
+    monkeypatch.setattr(
+        tools,
+        "execute_n8n_action",
+        lambda instruction, **_kwargs: "Termin eingetragen",
+    )
+    cancel_event = threading.Event()
+    chunks: list[str] = []
+
+    class CancelStreamModels:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def generate_content(
+            self,
+            *,
+            model: str,
+            contents: list[object],
+            config: object,
+        ) -> object:
+            self.calls += 1
+            if self.calls == 1:
+                return _function_call(
+                    "execute_n8n_action",
+                    {"instruction": "Trage Termin morgen um 10 Uhr in den Kalender ein."},
+                )
+            return SimpleNamespace(text="", candidates=[])
+
+        def generate_content_stream(
+            self,
+            *,
+            model: str,
+            contents: list[object],
+            config: object,
+        ):
+            yield SimpleNamespace(text="Teil 1 ")
+            yield SimpleNamespace(text="Teil 2 ")
+            yield SimpleNamespace(text="Teil 3")
+
+    def on_chunk(chunk: str) -> None:
+        chunks.append(chunk)
+        cancel_event.set()
+
+    config = Config(
+        gemini_api_key="test-key",
+        gemini_model="gemini-2.5-flash",
+        obsidian_vault_path=tmp_path,
+        default_save_folder="Inbox",
+        n8n_webhook_url="https://n8n.example.test/webhook",
+    )
+
+    result = run_agent_turn(
+        prompt="Trage meinen Termin ein.",
+        chat={"messages": [], "memory": {"summarized_until_index": 0}},
+        focus="Allrounder",
+        model_name="gemini-2.5-flash",
+        uploads=[],
+        config=config,
+        client=SimpleNamespace(models=CancelStreamModels()),
+        on_text_chunk=on_chunk,
+        cancel_event=cancel_event,
+    )
+
+    assert result.cancelled is True
+    assert chunks == ["Teil 1 "]
+    assert result.reply_text == "Teil 1"
+    assert len(result.n8n_actions) == 1
+    assert result.n8n_actions[0]["category"] == "Kalender"
+
+
+def test_agent_extra_attachment_context_passes_text_for_regenerate(
+    tmp_path: Path,
+) -> None:
+    captured_contents: list[object] = []
+
+    class CaptureModels:
+        def generate_content(
+            self,
+            *,
+            model: str,
+            contents: list[object],
+            config: object,
+        ) -> object:
+            captured_contents.extend(contents)
+            return SimpleNamespace(text="Neu generiert.", candidates=[])
+
+    config = Config(
+        gemini_api_key="test-key",
+        gemini_model="gemini-2.5-flash",
+        obsidian_vault_path=tmp_path,
+        default_save_folder="Inbox",
+    )
+
+    result = run_agent_turn(
+        prompt="Fasse den Anhang zusammen.",
+        chat={"messages": [], "memory": {"summarized_until_index": 0}},
+        focus="Allrounder",
+        model_name="gemini-2.5-flash",
+        uploads=[],
+        config=config,
+        client=SimpleNamespace(models=CaptureModels()),
+        extra_attachment_context="[CV.pdf]\n3 Jahre Python & RAG Erfahrung",
+    )
+
+    assert result.reply_text == "Neu generiert."
+    assert len(captured_contents) == 1
+    combined_parts = " ".join(
+        str(getattr(part, "text", "") or "")
+        for part in getattr(captured_contents[0], "parts", [])
+    )
+    assert "Fasse den Anhang zusammen." in combined_parts
+    assert "3 Jahre Python & RAG Erfahrung" in combined_parts
