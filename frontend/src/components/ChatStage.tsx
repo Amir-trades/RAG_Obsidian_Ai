@@ -1,6 +1,6 @@
 import { Upload } from 'lucide-react';
 import { useEffect, useRef, useState, type DragEvent } from 'react';
-import type { ChatMessage } from '../types/aqua';
+import type { ArchiveProposal, ChatMessage } from '../types/aqua';
 import type { StreamingState } from '../hooks/useAquaWorkspace';
 import { MessageItem } from './MessageItem';
 import { WelcomeView } from './WelcomeView';
@@ -16,6 +16,8 @@ interface ChatStageProps {
   onOpenSources: (messageIndex: number) => void;
   onOpenSaveTab: () => void;
   onOpenSavedNote: (path: string) => void;
+  onApproveArchive: (proposal: ArchiveProposal) => Promise<void>;
+  onDiscardArchive: (proposalId: string) => Promise<void>;
   onDropFiles: (files: File[]) => void;
 }
 
@@ -30,6 +32,8 @@ export function ChatStage({
   onOpenSources,
   onOpenSaveTab,
   onOpenSavedNote,
+  onApproveArchive,
+  onDiscardArchive,
   onDropFiles,
 }: ChatStageProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -168,6 +172,8 @@ export function ChatStage({
                 onOpenSources={onOpenSources}
                 onOpenSaveTab={onOpenSaveTab}
                 onOpenSavedNote={onOpenSavedNote}
+                onApproveArchive={onApproveArchive}
+                onDiscardArchive={onDiscardArchive}
               />
             );
           })}

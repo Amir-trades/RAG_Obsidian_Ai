@@ -1,9 +1,11 @@
 import {
+  Archive,
   Check,
   ChevronDown,
   ChevronRight,
   Copy,
   Download,
+  Eye,
   FileCheck2,
   FileEdit,
   Paperclip,
@@ -11,6 +13,7 @@ import {
   RotateCcw,
   Sparkles,
   Square,
+  X,
 } from 'lucide-react';
 import { isValidElement, memo, useMemo, useState, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
@@ -19,7 +22,7 @@ import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import { exportDownloadUrl } from '../api/client';
-import type { ChatMessage } from '../types/aqua';
+import type { ArchiveProposal, ChatMessage } from '../types/aqua';
 import { normalizeLatexDelimiters } from '../utils/markdownMath';
 
 interface MessageItemProps {
@@ -35,6 +38,8 @@ interface MessageItemProps {
   onOpenSources: (messageIndex: number) => void;
   onOpenSaveTab: () => void;
   onOpenSavedNote: (path: string) => void;
+  onApproveArchive?: (proposal: ArchiveProposal) => Promise<void>;
+  onDiscardArchive?: (proposalId: string) => Promise<void>;
 }
 
 function extractTextFromChildren(node: ReactNode): string {
@@ -127,11 +132,14 @@ export const MessageItem = memo(function MessageItem({
   onOpenSources,
   onOpenSaveTab,
   onOpenSavedNote,
+  onApproveArchive,
+  onDiscardArchive,
 }: MessageItemProps) {
   const [copied, setCopied] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editText, setEditText] = useState(message.content);
   const [stepsExpanded, setStepsExpanded] = useState(isStreamingLive);
+  const [archivingId, setArchivingId] = useState<string | null>(null);
 
   const renderedMarkdown = useMemo(() => {
     if (message.role !== 'assistant' || !message.content) return null;
@@ -384,8 +392,8 @@ export const MessageItem = memo(function MessageItem({
       {/* Markdown Body */}
       {renderedMarkdown}
 
-      {/* Direct Saved Notes Badges */}
-      {message.saved_notes.length > 0 && (
+      {/* Direct Saved & Archived Notes Badges */}
+      {(message.saved_notes.length > 0 || (message.archived_notes?.length ?? 0) > 0) && (
         <div className="flex flex-wrap gap-2">
           {message.saved_notes.map((note, idx) => (
             <button
@@ -403,6 +411,137 @@ export const MessageItem = memo(function MessageItem({
               <span>Gespeichert: {note.path}</span>
             </button>
           ))}
+          {(message.archived_notes || []).map((note, idx) => (
+            <button
+              key={`arch-${note.target_path}-${idx}`}
+              type="button"
+              onClick={() => onOpenSavedNote(note.target_path)}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-medium transition-opacity hover:opacity-90"
+              style={{
+                background: 'var(--green-soft)',
+                border: '1px solid var(--green-border)',
+                color: 'var(--green)',
+              }}
+            >
+              <Archive size={13} />
+              <span>Archiviert: {note.target_path}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Pending Archive Proposals */}
+      {(message.pending_archives?.length ?? 0) > 0 && (
+        <div className="flex flex-col gap-2">
+          {(message.pending_archives || []).map((proposal) => {
+            const isBusy = archivingId === proposal.proposal_id;
+            return (
+              <div
+                key={proposal.proposal_id}
+                className="flex flex-col gap-2.5 rounded-[12px] p-3"
+                style={{
+                  background: 'var(--bg-surface)',
+                  border: '1px solid var(--amber-border)',
+                }}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <div
+                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
+                      style={{
+                        background: 'var(--amber-soft)',
+                        border: '1px solid var(--amber-border)',
+                        color: 'var(--amber)',
+                      }}
+                    >
+                      <Archive size={14} />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[13px] font-semibold">
+                        Archiv-Vorschlag: {proposal.filename || proposal.relative_path}
+                      </div>
+                      {proposal.reason && (
+                        <div className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>
+                          {proposal.reason}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div
+                  className="rounded-md px-2.5 py-1.5 font-mono text-[11px]"
+                  style={{
+                    background: 'var(--bg-code)',
+                    border: '1px solid var(--border-subtle)',
+                    color: 'var(--text-muted)',
+                  }}
+                >
+                  {proposal.relative_path} &nbsp;→&nbsp; {proposal.target_preview}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {onApproveArchive && (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={async () => {
+                        setArchivingId(proposal.proposal_id);
+                        try {
+                          await onApproveArchive(proposal);
+                        } finally {
+                          setArchivingId(null);
+                        }
+                      }}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1.5 text-[12px] font-semibold disabled:opacity-50"
+                      style={{
+                        background: 'var(--accent-soft)',
+                        border: '1px solid var(--accent-border)',
+                        color: 'var(--accent-bright)',
+                      }}
+                    >
+                      <Archive size={12} />
+                      {isBusy ? 'Verschiebe…' : 'Ins Archiv verschieben'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onOpenSavedNote(proposal.relative_path)}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1.5 text-[12px] font-medium"
+                    style={{
+                      background: 'var(--bg-elevated)',
+                      border: '1px solid var(--border-default)',
+                      color: 'var(--text-secondary)',
+                    }}
+                  >
+                    <Eye size={12} /> Vorschau
+                  </button>
+                  {onDiscardArchive && (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={async () => {
+                        setArchivingId(proposal.proposal_id);
+                        try {
+                          await onDiscardArchive(proposal.proposal_id);
+                        } finally {
+                          setArchivingId(null);
+                        }
+                      }}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1.5 text-[12px] font-medium disabled:opacity-50"
+                      style={{
+                        background: 'var(--bg-elevated)',
+                        border: '1px solid var(--border-default)',
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      <X size={12} /> Verwerfen
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
 

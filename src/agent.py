@@ -32,6 +32,7 @@ class TurnToolContext:
     download_files: list[dict[str, Any]] = field(default_factory=list)
     pending_saves: list[dict[str, Any]] = field(default_factory=list)
     saved_notes: list[dict[str, Any]] = field(default_factory=list)
+    pending_archives: list[dict[str, Any]] = field(default_factory=list)
     n8n_actions: list[dict[str, Any]] = field(default_factory=list)
     tool_steps: list[str] = field(default_factory=list)
 
@@ -45,6 +46,7 @@ class AgentTurnResult:
     pending_saves: list[dict[str, Any]]
     saved_notes: list[dict[str, Any]]
     attachments_context: str
+    pending_archives: list[dict[str, Any]] = field(default_factory=list)
     n8n_actions: list[dict[str, Any]] = field(default_factory=list)
     tool_steps: list[str] = field(default_factory=list)
     cancelled: bool = False
@@ -224,6 +226,7 @@ def _tool_status(name: str) -> str:
         "read_vault_note": "Lese Obsidian-Notiz…",
         "list_vault_folders": "Prüfe Vault-Ordner…",
         "write_vault_note": "Schreibe in die Inbox…",
+        "archive_vault_note": "Bereite Archiv-Vorschlag vor…",
         "web_search": "Suche im Web…",
         "execute_n8n_action": "Führe Google-/n8n-Aktion aus…",
         "create_downloadable_file": "Erstelle Dokument…",
@@ -288,6 +291,19 @@ def _dispatch_tool(
                 artifacts = memory.setdefault("active_artifacts", [])
                 if isinstance(artifacts, list) and saved_note not in artifacts:
                     artifacts.append(saved_note)
+        return result
+    if name == "archive_vault_note":
+        result = tools.propose_archive_note(
+            relative_path=str(arguments.get("relative_path", "")),
+            reason=str(arguments.get("reason", "")),
+            vault_path=config.obsidian_vault_path,
+        )
+        if result.get("status") == "pending_confirmation":
+            proposal = result.get("proposal")
+            if isinstance(proposal, dict):
+                context.pending_archives.append(
+                    {"proposal_id": str(uuid4()), **proposal}
+                )
         return result
     if name == "web_search":
         if mock:
@@ -654,6 +670,7 @@ def run_agent_turn(
         pending_saves=context.pending_saves,
         saved_notes=context.saved_notes,
         attachments_context=attachments_context,
+        pending_archives=context.pending_archives,
         n8n_actions=context.n8n_actions,
         tool_steps=context.tool_steps,
         cancelled=cancelled,

@@ -39,6 +39,7 @@ from src.gardener import (
 )
 from src.ingest import SYNC_STATE_PATH, reindex_single_file, sync_vault
 from src.tools import (
+    execute_archive_note,
     execute_note_save,
     list_vault_folders,
     propose_note_save,
@@ -141,6 +142,12 @@ class ApproveSaveRequest(BaseModel):
     mode: str | None = None
 
 
+class ArchiveProposalRequest(BaseModel):
+    relative_path: str
+    target_preview: str = ""
+    reason: str = ""
+
+
 class GardenerDecisionRequest(BaseModel):
     question_id: str
     action: str
@@ -191,6 +198,7 @@ def _has_tool_side_effects(result: Any) -> bool:
         or result.download_files
         or result.n8n_actions
         or result.pending_saves
+        or getattr(result, "pending_archives", None)
     )
 
 
@@ -753,6 +761,7 @@ def create_app(
                     downloads=result.download_files,
                     saved_notes=result.saved_notes,
                     pending_saves=result.pending_saves,
+                    pending_archives=getattr(result, "pending_archives", []),
                     n8n_actions=result.n8n_actions,
                     tool_steps=result.tool_steps,
                     cancelled=cancelled,
@@ -1068,6 +1077,139 @@ def create_app(
             mode=request.mode or "create",
         )
         return {"saved_note": saved_note}
+
+    # --- Archive Proposals ---
+
+    @app.post("/api/chats/{chat_id}/archives/{proposal_id}/approve")
+    def api_approve_archive(chat_id: str, proposal_id: str) -> dict[str, Any]:
+        config, vault_error = _safe_load_config(config_loader)
+        if config is None:
+            raise HTTPException(
+                status_code=400,
+                detail=vault_error or "Vault-Konfiguration fehlt.",
+            )
+        with runtime.get_chat_lock(chat_id):
+            try:
+                chat = chat_storage.load_chat(chat_id, effective_chats_dir)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except FileNotFoundError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+            target_message: dict[str, Any] | None = None
+            target_proposal: dict[str, Any] | None = None
+            for message in chat.get("messages", []):
+                if not isinstance(message, dict):
+                    continue
+                for item in message.get("pending_archives", []):
+                    if isinstance(item, dict) and item.get("proposal_id") == proposal_id:
+                        target_message = message
+                        target_proposal = item
+                        break
+                if target_proposal is not None:
+                    break
+
+            if target_message is None or target_proposal is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Der Archiv-Vorschlag ist nicht mehr verfügbar.",
+                )
+
+            try:
+                archived = execute_archive_note(
+                    target_proposal,
+                    confirmed=True,
+                    vault_path=config.obsidian_vault_path,
+                    config=config,
+                    mock=not bool(config.gemini_api_key),
+                )
+            except (OSError, PermissionError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Archivieren fehlgeschlagen ({type(exc).__name__}): {exc}",
+                ) from exc
+
+            archived_record = {
+                "source_path": archived["source_path"],
+                "target_path": archived["target_path"],
+            }
+            target_message.setdefault("archived_notes", []).append(archived_record)
+            target_message["pending_archives"] = [
+                item
+                for item in target_message.get("pending_archives", [])
+                if not isinstance(item, dict) or item.get("proposal_id") != proposal_id
+            ]
+            chat_storage.save_chat(chat, effective_chats_dir)
+            return {
+                "archived_note": archived_record,
+                "message": archived["message"],
+                "chat": chat,
+            }
+
+    @app.post("/api/chats/{chat_id}/archives/{proposal_id}/discard")
+    def api_discard_archive(chat_id: str, proposal_id: str) -> dict[str, Any]:
+        with runtime.get_chat_lock(chat_id):
+            try:
+                chat = chat_storage.load_chat(chat_id, effective_chats_dir)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except FileNotFoundError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+            found = False
+            for message in chat.get("messages", []):
+                if not isinstance(message, dict):
+                    continue
+                pending = message.get("pending_archives", [])
+                new_pending = [
+                    item
+                    for item in pending
+                    if not isinstance(item, dict) or item.get("proposal_id") != proposal_id
+                ]
+                if len(new_pending) != len(pending):
+                    message["pending_archives"] = new_pending
+                    found = True
+                    break
+            if not found:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Der Archiv-Vorschlag ist nicht mehr verfügbar.",
+                )
+            chat_storage.save_chat(chat, effective_chats_dir)
+            return {"discarded": True, "chat": chat}
+
+    @app.post("/api/vault/archive-proposal")
+    def api_archive_temporary_proposal(request: ArchiveProposalRequest) -> dict[str, Any]:
+        config, vault_error = _safe_load_config(config_loader)
+        if config is None:
+            raise HTTPException(
+                status_code=400,
+                detail=vault_error or "Vault-Konfiguration fehlt.",
+            )
+        try:
+            archived = execute_archive_note(
+                {
+                    "relative_path": request.relative_path,
+                    "target_preview": request.target_preview,
+                    "reason": request.reason,
+                },
+                confirmed=True,
+                vault_path=config.obsidian_vault_path,
+                config=config,
+                mock=not bool(config.gemini_api_key),
+            )
+        except (OSError, PermissionError, ValueError) as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Archivieren fehlgeschlagen ({type(exc).__name__}): {exc}",
+            ) from exc
+        return {
+            "archived_note": {
+                "source_path": archived["source_path"],
+                "target_path": archived["target_path"],
+            },
+            "message": archived["message"],
+        }
 
     # --- Vault ---
 

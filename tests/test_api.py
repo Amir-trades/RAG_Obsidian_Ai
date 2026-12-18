@@ -988,3 +988,81 @@ def test_vault_sync_is_serialized_against_concurrent_calls(
 
     assert max_concurrent == 1
     assert len(results) == 2
+
+
+def test_chat_archive_proposal_approve_discard_and_temporary(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    config = _make_config(tmp_path)
+    chats_dir = tmp_path / "chats"
+    inbox = config.obsidian_vault_path / "Inbox"
+    inbox.mkdir()
+    note_a = inbox / "Alt.md"
+    note_b = inbox / "Bleibt.md"
+    note_temp = inbox / "TempAlt.md"
+    note_a.write_text("# Alt\nErledigt", encoding="utf-8")
+    note_b.write_text("# Bleibt\nAktiv", encoding="utf-8")
+    note_temp.write_text("# TempAlt\nErledigt", encoding="utf-8")
+
+    monkeypatch.setattr("src.gardener.remove_single_file_from_index", lambda *_a, **_k: None)
+    monkeypatch.setattr("src.gardener.reindex_single_file", lambda *_a, **_k: None)
+
+    chat = chat_storage.create_chat(title="Archiv Test")
+    chat_storage.add_message(
+        chat,
+        "assistant",
+        "Archiv-Vorschläge bereit",
+        pending_archives=[
+            {
+                "proposal_id": "arch-1",
+                "relative_path": "Inbox/Alt.md",
+                "filename": "Alt.md",
+                "target_preview": "Archiv/Inbox/Alt.md",
+                "reason": "Erledigte Aufgabe",
+            },
+            {
+                "proposal_id": "arch-2",
+                "relative_path": "Inbox/Bleibt.md",
+                "filename": "Bleibt.md",
+                "target_preview": "Archiv/Inbox/Bleibt.md",
+                "reason": "Noch prüfen",
+            },
+        ],
+    )
+    chat_storage.save_chat(chat, chats_dir)
+
+    app = create_app(
+        config_loader=lambda: config,
+        chats_dir=chats_dir,
+        gardener_state_path=tmp_path / "gardener_state.json",
+        start_background_sync=False,
+    )
+    client = TestClient(app)
+
+    approved = client.post(f"/api/chats/{chat['id']}/archives/arch-1/approve")
+    assert approved.status_code == 200
+    assert not note_a.exists()
+    assert (config.obsidian_vault_path / "Archiv" / "Inbox" / "Alt.md").is_file()
+    assert approved.json()["archived_note"]["target_path"] == "Archiv/Inbox/Alt.md"
+
+    discarded = client.post(f"/api/chats/{chat['id']}/archives/arch-2/discard")
+    assert discarded.status_code == 200
+    assert note_b.is_file()
+
+    reloaded = chat_storage.load_chat(chat["id"], chats_dir)
+    assert reloaded["messages"][0]["pending_archives"] == []
+    assert len(reloaded["messages"][0]["archived_notes"]) == 1
+
+    # Temporary chat archive endpoint never writes chat JSONs
+    temp_res = client.post(
+        "/api/vault/archive-proposal",
+        json={
+            "relative_path": "Inbox/TempAlt.md",
+            "target_preview": "Archiv/Inbox/TempAlt.md",
+            "reason": "Temp erledigt",
+        },
+    )
+    assert temp_res.status_code == 200
+    assert (config.obsidian_vault_path / "Archiv" / "Inbox" / "TempAlt.md").is_file()
+    assert len(list(chats_dir.glob("*.json"))) == 1

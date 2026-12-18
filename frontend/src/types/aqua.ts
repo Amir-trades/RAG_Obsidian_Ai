@@ -83,6 +83,19 @@ export interface SaveProposal {
   mode?: 'create' | 'append' | 'overwrite' | string;
 }
 
+export interface ArchiveProposal {
+  proposal_id: string;
+  relative_path: string;
+  filename: string;
+  target_preview: string;
+  reason?: string;
+}
+
+export interface ArchivedNoteRecord {
+  source_path: string;
+  target_path: string;
+}
+
 export interface ChatMessage {
   role: 'user' | 'assistant' | 'system';
   content: string;
@@ -91,6 +104,8 @@ export interface ChatMessage {
   downloads: DownloadFile[];
   saved_notes: SavedNoteRecord[];
   pending_saves: SaveProposal[];
+  pending_archives?: ArchiveProposal[];
+  archived_notes?: ArchivedNoteRecord[];
   n8n_actions: N8nActionRecord[];
   tool_steps: string[];
   cancelled: boolean;

@@ -71,6 +71,9 @@ def build_system_instruction(
         "Vault-Schreibregeln: Nutze write_vault_note nur auf ausdrücklichen "
         "Schreib-/Speicherwunsch. Ohne expliziten Auftrag erstelle einen "
         "Bestätigungsvorschlag; niemals selbst eine Bestätigung umgehen.",
+        "Archivieren aus dem Chat: Nutze archive_vault_note, wenn der Nutzer "
+        "eine überholte oder erledigte Notiz ins Archiv verschieben möchte; "
+        "es entsteht immer ein Bestätigungsvorschlag in der UI (kein Löschen).",
         (
             "Direktes Inbox-Speichern auf ausdrücklichen Befehl ist aktiviert."
             if allow_auto_inbox_write

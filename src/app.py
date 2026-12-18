@@ -34,7 +34,7 @@ from src.gardener import (
     scan_vault_hygiene,
 )
 from src.ingest import reindex_single_file, sync_vault
-from src.tools import execute_note_save
+from src.tools import execute_archive_note, execute_note_save
 from src.ui_styles import apply_styles
 
 
@@ -513,6 +513,57 @@ def _handle_save_action(
     st.rerun()
 
 
+def _handle_archive_action(
+    chat: dict[str, Any],
+    message_index: int,
+    proposal_id: str,
+    config: Config | None,
+    approved: bool,
+) -> None:
+    message = chat["messages"][message_index]
+    pending = message.get("pending_archives", [])
+    proposal = next(
+        (
+            item
+            for item in pending
+            if isinstance(item, dict) and item.get("proposal_id") == proposal_id
+        ),
+        None,
+    )
+    if proposal is None:
+        st.error("Der Archiv-Vorschlag ist nicht mehr verfügbar.")
+        return
+    if approved:
+        if config is None:
+            st.error("Vault-Konfiguration fehlt; der Vorschlag bleibt unverändert.")
+            return
+        try:
+            archived = execute_archive_note(
+                proposal,
+                confirmed=True,
+                vault_path=config.obsidian_vault_path,
+                config=config,
+                mock=not bool(config.gemini_api_key),
+            )
+        except (OSError, PermissionError, ValueError) as exc:
+            st.error(f"Archivieren fehlgeschlagen ({type(exc).__name__}).")
+            return
+        message.setdefault("archived_notes", []).append(
+            {
+                "source_path": archived["source_path"],
+                "target_path": archived["target_path"],
+            }
+        )
+        st.toast(archived["message"])
+    message["pending_archives"] = [
+        item
+        for item in pending
+        if not isinstance(item, dict) or item.get("proposal_id") != proposal_id
+    ]
+    save_chat(chat)
+    st.rerun()
+
+
 def _render_message_actions(
     message: dict[str, Any],
     message_index: int,
@@ -524,6 +575,12 @@ def _render_message_actions(
         path = saved_note.get("path", "")
         st.markdown(
             f'<div class="aqua-badge aqua-saved">✓ Direkt gespeichert: {path}</div>',
+            unsafe_allow_html=True,
+        )
+    for archived_note in message.get("archived_notes", []):
+        target_path = archived_note.get("target_path", "")
+        st.markdown(
+            f'<div class="aqua-badge aqua-saved">📦 Archiviert: {target_path}</div>',
             unsafe_allow_html=True,
         )
 
@@ -555,6 +612,43 @@ def _render_message_actions(
                 key=f"discard-save-{message_index}-{proposal_id}",
             ):
                 _handle_save_action(
+                    chat,
+                    message_index,
+                    proposal_id,
+                    config,
+                    approved=False,
+                )
+
+    pending_archives = message.get("pending_archives", [])
+    if isinstance(pending_archives, list):
+        for archive_index, proposal in enumerate(pending_archives):
+            if not isinstance(proposal, dict):
+                continue
+            proposal_id = str(proposal.get("proposal_id", archive_index))
+            rel_path = str(proposal.get("relative_path", ""))
+            target_preview = str(proposal.get("target_preview", ""))
+            reason = str(proposal.get("reason", "")).strip()
+            detail = f"Archiv-Vorschlag: `{rel_path}` → `{target_preview}`"
+            if reason:
+                detail += f"\n\nGrund: {reason}"
+            st.info(detail)
+            approve_col, discard_col = st.columns(2)
+            if approve_col.button(
+                "📦 Ins Archiv verschieben",
+                key=f"approve-archive-{message_index}-{proposal_id}",
+            ):
+                _handle_archive_action(
+                    chat,
+                    message_index,
+                    proposal_id,
+                    config,
+                    approved=True,
+                )
+            if discard_col.button(
+                "✕ Verwerfen",
+                key=f"discard-archive-{message_index}-{proposal_id}",
+            ):
+                _handle_archive_action(
                     chat,
                     message_index,
                     proposal_id,
@@ -665,6 +759,7 @@ def _process_user_turn(
         result_sources: list[dict[str, Any]] = []
         downloads: list[dict[str, Any]] = []
         pending_saves: list[dict[str, Any]] = []
+        pending_archives: list[dict[str, Any]] = []
         saved_notes: list[dict[str, Any]] = []
         attachments_context = ""
     else:
@@ -675,6 +770,7 @@ def _process_user_turn(
         ]
         downloads = result.download_files
         pending_saves = result.pending_saves
+        pending_archives = result.pending_archives
         saved_notes = result.saved_notes
         attachments_context = result.attachments_context
         if isinstance(chat_context.get("memory"), dict):
@@ -696,6 +792,7 @@ def _process_user_turn(
         downloads=downloads,
         saved_notes=saved_notes,
         pending_saves=pending_saves,
+        pending_archives=pending_archives,
     )
     save_chat(chat)
     st.rerun()

@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  approveArchiveProposal,
   approveSaveProposal,
+  archiveTemporaryProposal,
   backupVault,
   cancelTurn,
   createChat,
   decideGardener,
   deleteChat,
+  discardArchiveProposal,
   discardSaveProposal,
   fetchBootstrap,
   fetchVaultStatus,
@@ -23,6 +26,7 @@ import {
   truncateChat,
 } from '../api/client';
 import type {
+  ArchiveProposal,
   BootstrapData,
   ChatDetail,
   ChatMessage,
@@ -796,6 +800,72 @@ export function useAquaWorkspace() {
     [activeChat.id, activeChat.is_temporary, pushToast],
   );
 
+  const handleApproveArchive = useCallback(
+    async (proposal: ArchiveProposal) => {
+      try {
+        if (activeChat.is_temporary) {
+          const res = await archiveTemporaryProposal({
+            relative_path: proposal.relative_path,
+            target_preview: proposal.target_preview,
+            reason: proposal.reason || '',
+          });
+          setActiveChat((prev) => ({
+            ...prev,
+            messages: prev.messages.map((msg) => {
+              const pending = msg.pending_archives || [];
+              if (!pending.some((p) => p.proposal_id === proposal.proposal_id)) return msg;
+              return {
+                ...msg,
+                archived_notes: [...(msg.archived_notes || []), res.archived_note],
+                pending_archives: pending.filter((p) => p.proposal_id !== proposal.proposal_id),
+              };
+            }),
+          }));
+          pushToast(res.message || `Archiviert: ${res.archived_note.target_path}`, 'success');
+          return;
+        }
+        const res = await approveArchiveProposal(activeChat.id, proposal.proposal_id);
+        setActiveChat(res.chat);
+        pushToast(res.message || `Archiviert: ${res.archived_note.target_path}`, 'success');
+      } catch (err) {
+        pushToast(
+          err instanceof Error ? err.message : 'Archivieren fehlgeschlagen.',
+          'error',
+        );
+      }
+    },
+    [activeChat.id, activeChat.is_temporary, pushToast],
+  );
+
+  const handleDiscardArchive = useCallback(
+    async (proposalId: string) => {
+      try {
+        if (activeChat.is_temporary) {
+          setActiveChat((prev) => ({
+            ...prev,
+            messages: prev.messages.map((msg) => ({
+              ...msg,
+              pending_archives: (msg.pending_archives || []).filter(
+                (p) => p.proposal_id !== proposalId,
+              ),
+            })),
+          }));
+          pushToast('Archiv-Vorschlag verworfen', 'info');
+          return;
+        }
+        const res = await discardArchiveProposal(activeChat.id, proposalId);
+        setActiveChat(res.chat);
+        pushToast('Archiv-Vorschlag verworfen', 'info');
+      } catch (err) {
+        pushToast(
+          err instanceof Error ? err.message : 'Verwerfen fehlgeschlagen.',
+          'error',
+        );
+      }
+    },
+    [activeChat.id, activeChat.is_temporary, pushToast],
+  );
+
   const handleSyncVault = useCallback(async () => {
     setSyncState((prev) => ({ ...prev, status: 'running' }));
     try {
@@ -936,6 +1006,8 @@ export function useAquaWorkspace() {
     handleEditUserMessage,
     handleApproveSave,
     handleDiscardSave,
+    handleApproveArchive,
+    handleDiscardArchive,
     handleSyncVault,
     handleBackupVault,
     handleScanGardener,

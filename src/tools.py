@@ -362,6 +362,91 @@ def read_vault_note(
     }
 
 
+def propose_archive_note(
+    relative_path: str,
+    reason: str = "",
+    vault_path: str | Path | None = None,
+) -> dict[str, object]:
+    if not isinstance(relative_path, str) or not relative_path.strip():
+        raise ValueError("relative_path muss ein nicht-leerer String sein.")
+    vault = _resolve_vault_path(vault_path).resolve()
+    normalized = relative_path.strip().replace("\\", "/").lstrip("/")
+    if (
+        Path(normalized).is_absolute()
+        or re.match(r"^[A-Za-z]:", normalized)
+        or ".." in normalized.split("/")
+    ):
+        raise ValueError("Der Notizpfad enthält unzulässige Pfadsegmente.")
+    note_path = _validate_vault_destination(vault, vault / normalized)
+    if note_path.suffix.casefold() != ".md" or not note_path.is_file():
+        raise ValueError("Die angegebene Markdown-Notiz existiert nicht.")
+
+    from src.gardener import PROTECTED_REFERENCE_CATEGORIES, _archive_preview
+
+    top_folder = normalized.split("/", maxsplit=1)[0].casefold()
+    if top_folder == "archiv":
+        raise ValueError("Die Notiz liegt bereits im Archiv.")
+    if top_folder in PROTECTED_REFERENCE_CATEGORIES:
+        raise ValueError(
+            "Referenzordner (Studium, Karten, Vorlagen) können nicht über den Chat archiviert werden."
+        )
+
+    return {
+        "status": "pending_confirmation",
+        "message": "Archiv-Vorschlag erstellt; der Nutzer muss in der UI bestätigen.",
+        "proposal": {
+            "relative_path": normalized,
+            "filename": note_path.name,
+            "target_preview": _archive_preview(normalized, "archive"),
+            "reason": str(reason or "").strip(),
+        },
+    }
+
+
+def execute_archive_note(
+    proposal: dict[str, object],
+    *,
+    confirmed: bool = False,
+    vault_path: str | Path | None = None,
+    config: Any | None = None,
+    mock: bool = False,
+) -> dict[str, str]:
+    if not confirmed:
+        raise PermissionError(
+            "Archivieren nicht erlaubt: Es ist keine explizite Benutzer-Bestätigung vorhanden."
+        )
+    relative_path = str(proposal.get("relative_path", "")).strip()
+    if not relative_path:
+        raise ValueError("Der Archiv-Vorschlag enthält keinen gültigen Pfad.")
+
+    from src.gardener import GardenerQuestion, _archive_preview, execute_gardener_decision
+
+    vault = _resolve_vault_path(vault_path).resolve()
+    question = GardenerQuestion(
+        id="chat-archive",
+        path=relative_path,
+        question="",
+        reason=str(proposal.get("reason", "")),
+        suggested_action="archive",
+        target_preview=str(
+            proposal.get("target_preview") or _archive_preview(relative_path, "archive")
+        ),
+    )
+    result = execute_gardener_decision(
+        question,
+        "archive",
+        vault,
+        confirmed=True,
+        config=config,
+        mock=mock,
+    )
+    return {
+        "source_path": result.source_path,
+        "target_path": result.target_path,
+        "message": result.message,
+    }
+
+
 def list_vault_folders(
     vault_path: str | Path | None = None,
 ) -> list[str]:
@@ -559,6 +644,28 @@ def _python_function_declarations() -> list[object]:
                     "auto_save": {"type": "boolean"},
                 },
                 "required": ["content", "filename"],
+            },
+        ),
+        types.FunctionDeclaration(
+            name="archive_vault_note",
+            description=(
+                "Erzeugt einen UI-Bestätigungsvorschlag, um eine überholte oder "
+                "abgeschlossene Notiz sicher in den Ordner Archiv/ zu verschieben "
+                "(kein Löschen; niemals für Studium/, Karten/ oder Vorlagen/)."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "relative_path": {
+                        "type": "string",
+                        "description": "Relativer Pfad der Notiz im Vault, z. B. 'Notizen/Studium/Lernstand alt.md'.",
+                    },
+                    "reason": {
+                        "type": "string",
+                        "description": "Kurze Begründung auf Deutsch, warum die Notiz ins Archiv soll.",
+                    },
+                },
+                "required": ["relative_path"],
             },
         ),
         types.FunctionDeclaration(

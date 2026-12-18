@@ -1,4 +1,5 @@
 import type {
+  ArchivedNoteRecord,
   BootstrapData,
   ChatDetail,
   ChatSummary,
@@ -325,6 +326,41 @@ export function saveTemporaryProposal(payload: {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
+}
+
+export function approveArchiveProposal(
+  chatId: string,
+  proposalId: string,
+): Promise<{ archived_note: ArchivedNoteRecord; message: string; chat: ChatDetail }> {
+  return apiJson<{ archived_note: ArchivedNoteRecord; message: string; chat: ChatDetail }>(
+    `/api/chats/${encodeURIComponent(chatId)}/archives/${encodeURIComponent(proposalId)}/approve`,
+    { method: 'POST' },
+  );
+}
+
+export function discardArchiveProposal(
+  chatId: string,
+  proposalId: string,
+): Promise<{ discarded: boolean; chat: ChatDetail }> {
+  return apiJson<{ discarded: boolean; chat: ChatDetail }>(
+    `/api/chats/${encodeURIComponent(chatId)}/archives/${encodeURIComponent(proposalId)}/discard`,
+    { method: 'POST' },
+  );
+}
+
+export function archiveTemporaryProposal(payload: {
+  relative_path: string;
+  target_preview?: string;
+  reason?: string;
+}): Promise<{ archived_note: ArchivedNoteRecord; message: string }> {
+  return apiJson<{ archived_note: ArchivedNoteRecord; message: string }>(
+    '/api/vault/archive-proposal',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+  );
 }
 
 export function fetchVaultStatus(): Promise<VaultSyncState> {

@@ -161,6 +161,8 @@ export function App() {
               onOpenSources={ws.openSourcesForMessage}
               onOpenSaveTab={handleOpenSaveTab}
               onOpenSavedNote={handleOpenSavedNote}
+              onApproveArchive={ws.handleApproveArchive}
+              onDiscardArchive={ws.handleDiscardArchive}
               onDropFiles={handleAddFiles}
             />
 
